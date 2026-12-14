@@ -60,6 +60,33 @@ def test_settings_reject_invalid_concurrency():
         Settings(max_in_flight=5).validate()
 
 
+def test_settings_require_two_unique_long_redaction_credentials():
+    with pytest.raises(ValueError, match="at least two"):
+        Settings(redaction_operator_tokens=(("operator-a", "a" * 40),)).validate()
+    with pytest.raises(ValueError, match="at least 32"):
+        Settings(redaction_operator_tokens=(("operator-a", "short"), ("operator-b", "b" * 40))).validate()
+    with pytest.raises(ValueError, match="unique"):
+        Settings(
+            redaction_operator_tokens=(("operator-a", "a" * 40), ("operator-b", "a" * 40))
+        ).validate()
+
+    Settings(
+        redaction_operator_tokens=(("operator-a", "a" * 40), ("operator-b", "b" * 40))
+    ).validate()
+
+
+def test_settings_load_redaction_credentials_from_environment(monkeypatch):
+    monkeypatch.setenv(
+        "MEMORA_REDACTION_OPERATOR_TOKENS",
+        '{"operator-a":"' + "a" * 40 + '","operator-b":"' + "b" * 40 + '"}',
+    )
+    settings = Settings.from_env()
+    assert settings.redaction_operator_tokens == (
+        ("operator-a", "a" * 40),
+        ("operator-b", "b" * 40),
+    )
+
+
 def test_sortable_ids_have_prefix_and_timestamp_order():
     earlier = new_id("ep", timestamp_ms=1_700_000_000_000)
     later = new_id("ep", timestamp_ms=1_700_000_000_001)
@@ -210,14 +237,10 @@ def test_database_integrity_report_is_clean(database):
 
 def test_integrity_detects_cross_namespace_reference(database):
     insert_minimal_episode(database)
-    # Source fields are protected; insert a second source then point to it via a
-    # deliberately disabled-trigger connection to simulate file-level corruption.
     database.execute("PRAGMA recursive_triggers = OFF")
     database.execute("DROP TRIGGER sources_no_update")
     database.execute("UPDATE sources SET namespace='other' WHERE id='src_test'")
     assert "namespace_mismatch_episode_source" in check_database(database).problems
-
-
 
 
 def test_redaction_sqlite_trigger_rejects_self_approval(database):
