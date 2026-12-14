@@ -38,7 +38,7 @@ def test_api_ingest_then_fetch_round_trip(tmp_path):
 
 def test_api_idempotency_conflict_returns_safe_error(tmp_path):
     settings = Settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         first = client.post(
             "/v1/ingest",
             json={"text": "First synthetic memory.", "idempotency_key": "same-key"},
