@@ -130,16 +130,8 @@ def test_attribution_references_must_resolve_to_dataset_entities():
 
 def test_related_examples_cannot_leak_across_dataset_splits():
     first = _record('🧠 Ada said, "I like pears."', example_id="train-1", group_id="same-story", split="train")
-    second_text = '🧠 Ada said, "I like apples."'
+    second_text = '🧠 Ada repeated, "I like pears."'
     second = _record(second_text, example_id="test-1", group_id="same-story", split="test")
-    quote = "I like apples"
-    start = second_text.index(quote)
-    second["extraction"]["claims"][0]["object_value"] = "likes apples"
-    second["extraction"]["claims"][0]["evidence"][0].update({
-        "start_char": start,
-        "end_char": start + len(quote),
-        "quote": quote,
-    })
     with pytest.raises(ValueError, match="group_leaks_across_splits"):
         validate_teacher_dataset_jsonl(_jsonl(first, second))
 
