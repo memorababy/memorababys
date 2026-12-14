@@ -66,6 +66,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          rm -f /tmp/memora-source/.github/workflows/tests.yml
           cp -a /tmp/memora-source/. .
           rm -rf bootstrap-b64
           git config user.name "github-actions[bot]"
