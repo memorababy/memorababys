@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 
 from memora.cli import main
@@ -124,3 +125,81 @@ def test_cli_validates_teacher_dataset_without_initializing_a_database(tmp_path,
     assert report["records"] == 1
     assert report["proposed"] == 1
     assert report["training_eligible"] == 0
+
+
+def test_cli_signed_review_requires_token_and_writes_verifiable_decision(tmp_path, monkeypatch, capsys):
+    reviewer_token = "private-reviewer-token-" + "r" * 40
+    monkeypatch.setenv(
+        "MEMORA_DATASET_REVIEWER_TOKENS",
+        json.dumps({"reviewer-one": reviewer_token}),
+    )
+    monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: reviewer_token)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "a")
+
+    text = "Synthetic example with no extracted claims."
+    record = {
+        "schema_version": 1,
+        "example_id": "review-cli-1",
+        "group_id": "review-cli-group-1",
+        "split": "train",
+        "synthetic": True,
+        "source_text": text,
+        "source_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "teacher_id": "gpt-6",
+        "teacher_version": "proposal-v1",
+        "annotation_status": "proposed",
+        "review": None,
+        "extraction": {
+            "extractor_name": "gpt-6.teacher",
+            "extractor_version": "proposal-v1",
+            "entities": [],
+            "claims": [],
+        },
+    }
+    source_path = tmp_path / "proposed.jsonl"
+    output_path = tmp_path / "reviewed" / "accepted.jsonl"
+    source_path.write_text(json.dumps(record) + chr(10), encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-review",
+            "--input",
+            str(source_path),
+            "--output",
+            str(output_path),
+        ],
+    )
+    assert main() == 0
+    captured = capsys.readouterr()
+    summary_start = captured.out.rfind('{\n  "reviewed_this_session"')
+    assert summary_start >= 0
+    summary = json.loads(captured.out[summary_start:])
+    assert summary["reviewed_this_session"] == 1
+    assert summary["accepted"] == 1
+    assert summary["training_eligible"] == 1
+    assert source_path.read_text(encoding="utf-8").strip() == json.dumps(record)
+
+    output = output_path.read_text(encoding="utf-8")
+    from memora.teacher_dataset import validate_teacher_dataset_jsonl
+
+    validated = validate_teacher_dataset_jsonl(output, {"reviewer-one": reviewer_token})
+    assert validated.training_eligible == 1
+    signed = json.loads(output)
+    assert signed["review"]["reviewer_id"] == "reviewer-one"
+    assert len(signed["review"]["signature"]) == 64
+
+
+def test_cli_signed_review_fails_closed_without_reviewer_credentials(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", "{}")
+    source_path = tmp_path / "proposed.jsonl"
+    source_path.write_text("{}" + chr(10), encoding="utf-8")
+    output_path = tmp_path / "reviewed.jsonl"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "teacher-data-review", "--input", str(source_path), "--output", str(output_path)],
+    )
+    assert main() == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "dataset_review_failed"
+    assert not output_path.exists()
