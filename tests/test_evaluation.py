@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from memora.evaluation import evaluate_teacher_predictions
+from memora.teacher_dataset import sign_teacher_dataset_record
+
+
+def _accepted_test_record(token: str) -> dict:
+    source = 'Ada said, "I like pears."'
+    quote = "I like pears"
+    quote_start = source.index(quote)
+    record = {
+        "schema_version": 1,
+        "example_id": "evaluation-example-1",
+        "group_id": "evaluation-story-1",
+        "split": "test",
+        "synthetic": True,
+        "source_text": source,
+        "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "teacher_id": "gpt-6",
+        "teacher_version": "proposal-v1",
+        "annotation_status": "proposed",
+        "review": None,
+        "extraction": {
+            "extractor_name": "gpt-6.teacher",
+            "extractor_version": "proposal-v1",
+            "entities": [{
+                "ref": "ada",
+                "entity_type": "person",
+                "name": "Ada",
+                "mentions": [{
+                    "start_char": 0,
+                    "end_char": 3,
+                    "confidence": 1.0,
+                }],
+            }],
+            "claims": [{
+                "subject_ref": "ada",
+                "predicate_id": "has_attribute",
+                "object_value": "likes pears",
+                "evidence": [{
+                    "start_char": quote_start,
+                    "end_char": quote_start + len(quote),
+                    "quote": quote,
+                    "mode": "stated",
+                    "hedged": False,
+                    "extraction_confidence": 0.9,
+                    "attributions": [{"entity_ref": "ada", "act": "said"}],
+                }],
+            }],
+        },
+    }
+    return sign_teacher_dataset_record(
+        record,
+        reviewer_id="reviewer-one",
+        reviewer_token=token,
+        decision="accepted",
+    )
+
+
+def _prediction(*, polarity: str = "affirmed", object_value: str = "likes pears") -> dict:
+    source = 'Ada said, "I like pears."'
+    quote = "I like pears"
+    quote_start = source.index(quote)
+    return {
+        "example_id": "evaluation-example-1",
+        "extraction": {
+            "entities": [{
+                "ref": "student_person_1",
+                "entity_type": "person",
+                "name": "Ada",
+                "mentions": [{
+                    "start_char": 0,
+                    "end_char": 3,
+                    "confidence": 0.99,
+                }],
+            }],
+            "claims": [{
+                "subject_ref": "student_person_1",
+                "predicate_id": "has_attribute",
+                "object_value": object_value,
+                "polarity": polarity,
+                "evidence": [{
+                    "start_char": quote_start,
+                    "end_char": quote_start + len(quote),
+                    "quote": quote,
+                    "mode": "stated",
+                    "hedged": False,
+                    "extraction_confidence": 0.95,
+                    "attributions": [{"entity_ref": "student_person_1", "act": "said"}],
+                }],
+            }],
+        },
+    }
+
+
+def _jsonl(*records: dict) -> str:
+    return "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n"
+
+
+def test_evaluator_scores_exact_student_output_independent_of_entity_ref_names():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    predictions = _jsonl(_prediction())
+
+    report = evaluate_teacher_predictions(
+        _jsonl(gold),
+        predictions,
+        split="test",
+        reviewer_tokens={"reviewer-one": token},
+    )
+
+    assert report.examples == 1
+    assert report.predictions == 1
+    assert report.missing_predictions == 0
+    assert report.entity_mentions.f1 == 1.0
+    assert report.claims.f1 == 1.0
+    assert report.evidence_spans.f1 == 1.0
+    assert report.polarity.accuracy == 1.0
+    assert report.temporal.accuracy == 1.0
+    assert report.assertion_mode.accuracy == 1.0
+    assert report.hedging.accuracy == 1.0
+    assert report.attribution_chain.accuracy == 1.0
+
+
+def test_evaluator_separates_claim_detection_from_polarity_accuracy():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    predictions = _jsonl(_prediction(polarity="negated"))
+
+    report = evaluate_teacher_predictions(
+        _jsonl(gold),
+        predictions,
+        split="test",
+        reviewer_tokens={"reviewer-one": token},
+    )
+
+    assert report.claims.f1 == 1.0
+    assert report.polarity.accuracy == 0.0
+
+
+def test_evaluator_counts_missing_predictions_as_abstentions():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+
+    report = evaluate_teacher_predictions(
+        _jsonl(gold),
+        "",
+        split="test",
+        reviewer_tokens={"reviewer-one": token},
+    )
+
+    assert report.predictions == 0
+    assert report.missing_predictions == 1
+    assert report.entity_mentions.false_negative == 1
+    assert report.claims.false_negative == 1
+    assert report.polarity.accuracy is None
+
+
+def test_evaluator_rejects_unreviewed_or_unsigned_gold_records():
+    token = "evaluation-secret-" + "e" * 40
+    record = _accepted_test_record(token)
+    record["review"]["signature"] = "0" * 64
+    with pytest.raises(ValueError, match="invalid_review_signature"):
+        evaluate_teacher_predictions(
+            _jsonl(record),
+            _jsonl(_prediction()),
+            split="test",
+            reviewer_tokens={"reviewer-one": token},
+        )
+
+
+def test_evaluator_rejects_unknown_and_duplicate_prediction_ids():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    unknown = _prediction()
+    unknown["example_id"] = "not-in-gold"
+    with pytest.raises(ValueError, match="unknown_example_id"):
+        evaluate_teacher_predictions(
+            _jsonl(gold),
+            _jsonl(unknown),
+            split="test",
+            reviewer_tokens={"reviewer-one": token},
+        )
+
+    prediction = _prediction()
+    with pytest.raises(ValueError, match="duplicate_example_id"):
+        evaluate_teacher_predictions(
+            _jsonl(gold),
+            _jsonl(prediction, prediction),
+            split="test",
+            reviewer_tokens={"reviewer-one": token},
+        )
+
+
+def test_evaluator_rejects_invalid_prediction_evidence_and_adapter_metadata():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    invalid = _prediction()
+    invalid["extraction"]["claims"][0]["evidence"][0]["quote"] = "not source text"
+    with pytest.raises(ValueError, match="invalid_extraction"):
+        evaluate_teacher_predictions(
+            _jsonl(gold),
+            _jsonl(invalid),
+            split="test",
+            reviewer_tokens={"reviewer-one": token},
+        )
+
+    invalid = _prediction()
+    invalid["extraction"]["extractor_name"] = "student"
+    with pytest.raises(ValueError, match="invalid_extraction_keys"):
+        evaluate_teacher_predictions(
+            _jsonl(gold),
+            _jsonl(invalid),
+            split="test",
+            reviewer_tokens={"reviewer-one": token},
+        )
+
+
+def test_evaluator_refuses_training_split_and_empty_gold_split():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    with pytest.raises(ValueError, match="evaluation_split_must_be_validation_or_test"):
+        evaluate_teacher_predictions(
+            _jsonl(gold),
+            _jsonl(_prediction()),
+            split="train",  # type: ignore[arg-type]
+            reviewer_tokens={"reviewer-one": token},
+        )
+
+    with pytest.raises(ValueError, match="no_signed_accepted_examples_in_validation_split"):
+        evaluate_teacher_predictions(
+            _jsonl(gold),
+            _jsonl(_prediction()),
+            split="validation",
+            reviewer_tokens={"reviewer-one": token},
+        )
