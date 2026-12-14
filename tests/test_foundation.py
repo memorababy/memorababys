@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime
+
+import pytest
+from conftest import insert_minimal_episode
+
+from memora.clock import FixedClock, utc_timestamp
+from memora.config import Settings
+from memora.ids import new_id
+from memora.startup import initialize
+from memora.storage.db import check_sqlite_capabilities
+from memora.storage.integrity import check_database
+
+
+def test_startup_applies_all_migrations_and_is_repeatable(tmp_path):
+    db_path = tmp_path / "memora.sqlite3"
+    first = initialize(db_path)
+    second = initialize(db_path)
+    assert first.applied_migrations == ("0001_initial.sql", "0002_seed_predicates.sql")
+    assert second.applied_migrations == ()
+    assert first.integrity.ok and second.integrity.ok
+
+
+def test_sqlite_has_required_capabilities():
+    check_sqlite_capabilities()
+
+
+def test_migrations_create_expected_tables_and_predicates(database):
+    tables = {
+        row[0]
+        for row in database.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
+        )
+    }
+    required = {
+        "sources", "origins", "origin_decisions", "current_origin_independence",
+        "episodes", "segments", "entities", "entity_names", "entity_identifiers",
+        "claims", "claim_evidence", "evidence_attributions", "claim_links",
+        "redactions", "redaction_items", "approved_removals", "schema_migrations",
+    }
+    assert required <= tables
+    predicates = {row[0] for row in database.execute("SELECT id FROM predicates")}
+    assert predicates == {
+        "lives_in", "works_for", "located_in", "member_of",
+        "participated_in", "related_to", "has_attribute",
+    }
+    assert database.execute("SELECT COUNT(*) FROM segments_fts").fetchone()[0] == 0
+
+
+def test_settings_reject_invalid_concurrency():
+    with pytest.raises(ValueError, match="max_in_flight"):
+        Settings(max_in_flight=5).validate()
+
+
+def test_sortable_ids_have_prefix_and_timestamp_order():
+    earlier = new_id("ep", timestamp_ms=1_700_000_000_000)
+    later = new_id("ep", timestamp_ms=1_700_000_000_001)
+    assert earlier.startswith("ep_")
+    assert len(earlier.split("_", 1)[1]) == 26
+    assert earlier < later
+    with pytest.raises(ValueError):
+        new_id("bad/prefix")
+
+
+def test_clock_returns_utc_iso_timestamp():
+    fixed = FixedClock(datetime(2026, 12, 14, 12, 30, tzinfo=UTC))
+    assert utc_timestamp(fixed) == "2026-12-14T12:30:00.000000Z"
+
+
+def test_real_data_is_rejected_by_sqlite_trigger(database):
+    insert_minimal_episode(database)
+    with pytest.raises(sqlite3.IntegrityError, match="synthetic data only"):
+        database.execute(
+            """INSERT INTO episodes
+               (id, namespace, source_id, origin_id, content, content_sha256,
+                data_class, ingested_at)
+               VALUES ('ep_real', 'default', 'src_test', 'ori_test', 'real content',
+                       'hash', 'real', '2026-01-01T00:00:00Z')"""
+        )
+
+
+def test_episode_is_immutable_and_replace_is_blocked(database):
+    insert_minimal_episode(database)
+    with pytest.raises(sqlite3.IntegrityError, match="episodes are immutable"):
+        database.execute("UPDATE episodes SET content = 'changed' WHERE id = 'ep_test'")
+    with pytest.raises(sqlite3.IntegrityError, match="episodes cannot be deleted"):
+        database.execute(
+            """INSERT OR REPLACE INTO episodes
+               (id, namespace, source_id, origin_id, content, content_sha256,
+                data_class, ingested_at)
+               VALUES ('ep_test', 'default', 'src_test', 'ori_test', 'replacement',
+                       'hash', 'synthetic', '2026-01-01T00:00:00Z')"""
+        )
+    assert database.execute("SELECT content FROM episodes WHERE id='ep_test'").fetchone()[0] == "Synthetic example episode."
+
+
+def test_redacted_rows_cannot_be_inserted_as_tombstones(database):
+    with pytest.raises(sqlite3.IntegrityError, match="a source must start unredacted"):
+        database.execute(
+            """INSERT INTO sources
+               (id, namespace, kind, name, reliability, metadata_json, created_at, redaction_id)
+               VALUES ('src_bad', 'default', 'test', NULL, 'unknown', '{}',
+                       '2026-01-01T00:00:00Z', 'red_missing')"""
+        )
+
+
+def test_source_cannot_be_changed_or_deleted_without_redaction(database):
+    insert_minimal_episode(database)
+    with pytest.raises(sqlite3.IntegrityError, match="sources are immutable"):
+        database.execute("UPDATE sources SET name='changed' WHERE id='src_test'")
+    with pytest.raises(sqlite3.IntegrityError, match="sources cannot be deleted"):
+        database.execute("DELETE FROM sources WHERE id='src_test'")
+    with pytest.raises(sqlite3.IntegrityError, match="sources cannot be deleted"):
+        database.execute(
+            """INSERT OR REPLACE INTO sources
+               (id, namespace, kind, external_ref, name, reliability, metadata_json, created_at)
+               VALUES ('src_test', 'default', 'test', 'changed', 'replacement', 'unknown', '{}',
+                       '2026-01-01T00:00:00Z')"""
+        )
+
+
+def test_source_sensitive_fields_can_only_be_cleared_under_approved_redaction(database):
+    insert_minimal_episode(database)
+    database.execute(
+        """INSERT INTO redactions
+           (id, namespace, target_kind, target_id, reason_code, requested_by,
+            plan_sha256, status, created_at)
+           VALUES ('red_src', 'default', 'source', 'src_test', 'subject_request',
+                   'operator-1', 'plan-hash', 'planned', '2026-01-02T00:00:00Z')"""
+    )
+    database.execute(
+        "INSERT INTO redaction_items(redaction_id, table_name, row_id) VALUES ('red_src', 'sources', 'src_test')"
+    )
+    database.execute("UPDATE redactions SET status='executing' WHERE id='red_src'")
+    database.execute(
+        """UPDATE sources SET name=NULL, external_ref=NULL, metadata_json='{}',
+           reliability='unknown', redaction_id='red_src' WHERE id='src_test'"""
+    )
+    database.execute(
+        "UPDATE redactions SET status='completed', completed_at='2026-01-02T00:01:00Z' WHERE id='red_src'"
+    )
+    row = database.execute(
+        "SELECT name, external_ref, metadata_json, reliability, redaction_id FROM sources WHERE id='src_test'"
+    ).fetchone()
+    assert tuple(row) == (None, None, "{}", "unknown", "red_src")
+    assert check_database(database).ok
+
+
+def test_origin_independence_is_append_only_and_latest_decision_wins(database):
+    insert_minimal_episode(database)
+    database.execute(
+        """INSERT INTO origin_decisions
+           (id, origin_id, independence, decided_by, basis, created_at)
+           VALUES ('ode_confirm', 'ori_test', 'confirmed', 'operator-2',
+                   'caller_assertion', '2026-01-03T00:00:00Z')"""
+    )
+    current = database.execute(
+        "SELECT independence, decided_by FROM current_origin_independence WHERE origin_id='ori_test'"
+    ).fetchone()
+    assert tuple(current) == ("confirmed", "operator-2")
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        database.execute("UPDATE origin_decisions SET independence='unconfirmed' WHERE id='ode_confirm'")
+    with pytest.raises(sqlite3.IntegrityError, match="approved redaction"):
+        database.execute("DELETE FROM origin_decisions WHERE id='ode_confirm'")
+
+
+def test_origin_decision_cannot_be_added_after_origin_redaction(database):
+    insert_minimal_episode(database)
+    database.execute(
+        """INSERT INTO redactions
+           (id, namespace, target_kind, target_id, reason_code, requested_by,
+            plan_sha256, status, created_at)
+           VALUES ('red_ori', 'default', 'origin', 'ori_test', 'subject_request',
+                   'operator-1', 'plan-hash', 'planned', '2026-01-02T00:00:00Z')"""
+    )
+    database.execute(
+        "INSERT INTO redaction_items(redaction_id, table_name, row_id) VALUES ('red_ori', 'origins', 'ori_test')"
+    )
+    database.execute("UPDATE redactions SET status='executing' WHERE id='red_ori'")
+    database.execute("UPDATE origins SET external_ref=NULL, redaction_id='red_ori' WHERE id='ori_test'")
+    with pytest.raises(sqlite3.IntegrityError, match="redacted origin"):
+        database.execute(
+            """INSERT INTO origin_decisions
+               (id, origin_id, independence, decided_by, basis, created_at)
+               VALUES ('ode_after', 'ori_test', 'confirmed', 'operator',
+                       'caller_assertion', '2026-01-03T00:00:00Z')"""
+        )
+
+
+def test_database_integrity_report_is_clean(database):
+    insert_minimal_episode(database)
+    assert check_database(database).ok
+
+
+def test_integrity_detects_cross_namespace_reference(database):
+    insert_minimal_episode(database)
+    # Source fields are protected; insert a second source then point to it via a
+    # deliberately disabled-trigger connection to simulate file-level corruption.
+    database.execute("PRAGMA recursive_triggers = OFF")
+    database.execute("DROP TRIGGER sources_no_update")
+    database.execute("UPDATE sources SET namespace='other' WHERE id='src_test'")
+    assert "namespace_mismatch_episode_source" in check_database(database).problems
+
