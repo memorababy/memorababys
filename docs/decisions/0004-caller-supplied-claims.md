@@ -16,14 +16,14 @@ MEMORA accepts a structured extraction payload for an already stored episode. It
 ## Evidence policy
 
 - Every evidence quote must exactly equal the episode substring at the supplied half-open character offsets.
-- Speaker/reporting attribution is an ordered chain supplied by the caller. MEMORA does not infer speakers or reporters.
+- Speaker/reporting attribution is an ordered chain supplied by the caller. Position 0 is the outer/source narrator; later positions move inward toward the original attributed speaker. MEMORA does not infer speakers or reporters.
 - Stated evidence requires one attribution; reported evidence requires at least two. Other evidence modes still require at least one attribution row, which may use a null entity to represent an unknown actor.
 - Source reliability is copied from the stored source record rather than trusted from the extraction payload.
 - Claim identity is deterministic over subject, predicate, object, polarity and validity time. Repeated claims may share one claim row while retaining separate evidence records.
 
 ## Failure and replay policy
 
-- The extraction payload is hashed. Replaying the identical payload for the same episode, extractor and version returns the original extraction run.
+- Extraction payloads are bounded to 4 MiB, with bounded entity, mention, claim, evidence, quote and attribution counts. The extraction payload is hashed. Replaying the identical payload for the same episode, extractor and version returns the original extraction run.
 - Each claim is saved inside a SQL savepoint. A malformed claim is rejected with a code while valid claims in that payload may still commit.
 - Invalid top-level entity declarations reject the full extraction transaction.
 - The original episode and prior claims are never rewritten.

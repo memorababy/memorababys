@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
+from hypothesis import given, strategies as st
 
 from memora.config import Settings
 from memora.ingest import IngestConflict, fetch_episode, ingest_text, split_text
@@ -127,3 +128,19 @@ def test_namespaces_isolate_identical_idempotency_keys(database):
 def test_fetch_episode_does_not_cross_namespaces(database):
     result = ingest_text(database, Settings(namespace="private-a"), "Synthetic note.")
     assert fetch_episode(database, Settings(namespace="private-b"), result.episode_id) is None
+
+
+
+@given(text=st.text(max_size=4_000), max_chars=st.integers(min_value=1, max_value=300))
+def test_split_text_property_preserves_unicode_and_all_offsets(text, max_chars):
+    segments = split_text(text, max_chars=max_chars)
+    assert "".join(segment.text for segment in segments) == text
+    assert all(len(segment.text) <= max_chars for segment in segments)
+    assert all(text[segment.start_char:segment.end_char] == segment.text for segment in segments)
+    assert all(
+        previous.end_char == current.start_char
+        for previous, current in zip(segments, segments[1:], strict=False)
+    )
+    if text:
+        assert segments[0].start_char == 0
+        assert segments[-1].end_char == len(text)

@@ -306,3 +306,34 @@ def test_oversized_literal_is_rejected_without_partial_claim(database):
     result = store_extraction(database, Settings(), episode_id, {**_payload(text), "claims": [claim]})
     assert result.stats["claims_rejected"] == [{"index": 0, "code": "invalid_claim_schema"}]
     assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+
+
+
+def test_invalid_top_level_entity_rolls_back_the_full_extraction(database):
+    text = 'Linus said: "I eat cakes."'
+    episode_id = _episode(database, text)
+    payload = _payload(text)
+    payload["entities"][0].pop("mentions")
+    payload["entities"][0]["existing_entity_id"] = "ent_does_not_exist"
+
+    before_runs = database.execute(
+        "SELECT COUNT(*) FROM extraction_runs WHERE episode_id = ?", (episode_id,)
+    ).fetchone()[0]
+    try:
+        store_extraction(database, Settings(), episode_id, payload)
+    except ValueError as exc:
+        assert str(exc) == "existing_entity_not_found"
+    else:
+        raise AssertionError("missing entity ID was accepted")
+
+    after_runs = database.execute(
+        "SELECT COUNT(*) FROM extraction_runs WHERE episode_id = ?", (episode_id,)
+    ).fetchone()[0]
+    placeholder = database.execute(
+        "SELECT status FROM extraction_runs WHERE episode_id = ? AND extractor_name = 'pending'",
+        (episode_id,),
+    ).fetchone()[0]
+    assert after_runs == before_runs
+    assert placeholder == "queued"
+    assert database.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
