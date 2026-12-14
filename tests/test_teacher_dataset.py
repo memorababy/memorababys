@@ -443,3 +443,11 @@ def test_reviewer_environment_rejects_nonstandard_json_constants(monkeypatch):
     monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", '{"reviewer":NaN}')
     with pytest.raises(ValueError, match="strict_JSON_object"):
         reviewer_tokens_from_env()
+
+
+
+def test_reviewer_credentials_reject_unpaired_unicode_surrogates():
+    invalid_token = "\ud800" * 32
+    with pytest.raises(ValueError, match="valid_utf8"):
+        validate_reviewer_tokens({"reviewer": invalid_token})
+    assert reviewer_id_for_token({"reviewer": "x" * 32}, invalid_token) is None
