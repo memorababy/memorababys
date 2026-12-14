@@ -25,3 +25,17 @@ jobs:
         run: mypy src/memora
       - name: Run synthetic pipeline benchmark smoke
         run: python benchmarks/bench_pipeline.py --episodes 40 --queries 5
+
+  full-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install project and development tools
+        run: python -m pip install -e ".[dev]"
+      - name: Measure foundation memory
+        run: python benchmarks/bench_memory.py
+      - name: Run 1,000-episode ingest and retrieval benchmark
+        run: python benchmarks/bench_pipeline.py --episodes 1000 --queries 100
