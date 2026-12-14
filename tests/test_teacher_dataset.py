@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -149,3 +150,15 @@ def test_dataset_rejects_malformed_json_and_empty_files():
         validate_teacher_dataset_jsonl("{not-json}\n")
     with pytest.raises(ValueError, match="no_records"):
         validate_teacher_dataset_jsonl("\n  \n")
+
+
+def test_committed_seed_corpus_is_valid_but_not_training_ready():
+    dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
+    report = validate_teacher_dataset_jsonl(dataset_path.read_text(encoding="utf-8"))
+
+    assert report.records == 10
+    assert report.proposed == 10
+    assert report.accepted == 0
+    assert report.training_eligible == 0
+    assert report.evaluation_eligible == 0
+    assert report.unique_groups == 10
