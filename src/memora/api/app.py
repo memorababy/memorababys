@@ -1,0 +1,142 @@
+"""Small FastAPI wrapper around MEMORA's deterministic storage operations."""
+import sqlite3
+from collections.abc import AsyncIterator, Generator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from memora.config import Settings
+from memora.ingest import IngestConflict, fetch_episode, ingest_text
+from memora.startup import initialize
+from memora.storage.db import connect
+from memora.storage.integrity import check_database
+
+
+class IngestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1)
+    source_kind: str = Field(default="text", min_length=1, max_length=64)
+    source_external_ref: str | None = Field(default=None, max_length=512)
+    source_name: str | None = Field(default=None, max_length=512)
+    source_reliability: Literal["unknown", "low", "medium", "high"] = "unknown"
+    origin_external_ref: str | None = Field(default=None, max_length=512)
+    caller_id: str = Field(default="api_client", min_length=1, max_length=128)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
+    occurred_at: AwareDatetime | None = None
+    language: str | None = Field(default=None, max_length=512)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class IngestResponse(BaseModel):
+    episode_id: str
+    extraction_run_id: str
+    ingested_at: str
+    segment_count: int
+    created: bool
+
+
+class SegmentResponse(BaseModel):
+    index: int
+    start_char: int
+    end_char: int
+    text: str
+
+
+class EpisodeResponse(BaseModel):
+    episode_id: str
+    text: str
+    ingested_at: str
+    occurred_at: str | None
+    language: str | None
+    segments: list[SegmentResponse]
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    active = settings or Settings.from_env()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        initialize(active.database_path, active)
+        yield
+
+    def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
+        connection = connect(active.database_path, active)
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    ConnectionDependency = Annotated[sqlite3.Connection, Depends(connection_dependency)]
+    app = FastAPI(
+        title="MEMORA",
+        version="0.1.0",
+        description="A provenance-first memory component. This milestone stores synthetic text; it does not extract facts.",
+        lifespan=lifespan,
+    )
+
+    @app.get("/health")
+    def health(connection: ConnectionDependency) -> dict[str, str]:
+        report = check_database(connection)
+        if not report.ok:
+            raise HTTPException(status_code=503, detail={"code": "database_integrity_failed"})
+        return {"status": "ok"}
+
+    @app.post("/v1/ingest", response_model=IngestResponse, status_code=201)
+    def ingest_endpoint(request: IngestRequest, connection: ConnectionDependency) -> IngestResponse:
+        try:
+            result = ingest_text(
+                connection,
+                active,
+                request.text,
+                source_kind=request.source_kind,
+                source_external_ref=request.source_external_ref,
+                source_name=request.source_name,
+                source_reliability=request.source_reliability,
+                origin_external_ref=request.origin_external_ref,
+                caller_id=request.caller_id,
+                idempotency_key=request.idempotency_key,
+                occurred_at=request.occurred_at,
+                language=request.language,
+                metadata=request.metadata,
+            )
+        except IngestConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "ingest_conflict"}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_ingest_request"}) from exc
+        return IngestResponse(
+            episode_id=result.episode_id,
+            extraction_run_id=result.extraction_run_id,
+            ingested_at=result.ingested_at,
+            segment_count=result.segment_count,
+            created=result.created,
+        )
+
+    @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)
+    def get_episode_endpoint(episode_id: str, connection: ConnectionDependency) -> EpisodeResponse:
+        episode = fetch_episode(connection, active, episode_id)
+        if episode is None:
+            raise HTTPException(status_code=404, detail={"code": "episode_not_found"})
+        return EpisodeResponse(
+            episode_id=episode.episode_id,
+            text=episode.text,
+            ingested_at=episode.ingested_at,
+            occurred_at=episode.occurred_at,
+            language=episode.language,
+            segments=[
+                SegmentResponse(
+                    index=segment.index,
+                    start_char=segment.start_char,
+                    end_char=segment.end_char,
+                    text=segment.text,
+                )
+                for segment in episode.segments
+            ],
+        )
+
+    return app
+
+
+app = create_app()
