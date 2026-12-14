@@ -34,6 +34,7 @@ def test_cli_redaction_plan_execute_and_ledger(tmp_path, monkeypatch, capsys):
 
     database_path = tmp_path / "cli-redaction.sqlite3"
     settings = Settings(database_path=database_path, namespace="cli-redaction")
+    monkeypatch.setenv("MEMORA_NAMESPACE", "cli-redaction")
     from memora.startup import initialize
 
     initialize(database_path, settings)

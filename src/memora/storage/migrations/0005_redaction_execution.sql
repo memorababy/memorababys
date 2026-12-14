@@ -91,3 +91,18 @@ WHEN NOT (
               WHERE table_name = 'claims_clear_run' AND row_id = OLD.id)
 )
 BEGIN SELECT RAISE(ABORT, 'claims are immutable outside an approved redaction'); END;
+
+
+-- The FTS5 special delete command is safest as a VALUES insert inside a trigger.
+-- Recreate the alias-index delete trigger to avoid SQL logic errors during redaction.
+DROP TRIGGER entity_names_fts_delete;
+CREATE TRIGGER entity_names_fts_delete
+AFTER DELETE ON entity_names
+BEGIN
+  INSERT INTO entity_names_fts (
+    entity_names_fts, rowid, name, entity_id, episode_id, namespace
+  ) VALUES (
+    'delete', OLD.rowid, OLD.name, OLD.entity_id, OLD.episode_id,
+    (SELECT namespace FROM entities WHERE id = OLD.entity_id)
+  );
+END;
