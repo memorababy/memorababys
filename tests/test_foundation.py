@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,7 +13,7 @@ from memora.clock import FixedClock, utc_timestamp
 from memora.config import Settings
 from memora.ids import new_id
 from memora.startup import initialize
-from memora.storage.db import check_sqlite_capabilities, connect
+from memora.storage.db import DatabaseCapabilityError, check_sqlite_capabilities, connect
 from memora.storage.integrity import check_database
 
 
@@ -302,3 +304,54 @@ def test_settings_load_api_access_tokens_from_environment(monkeypatch):
     )
     settings = Settings.from_env()
     assert settings.api_access_tokens == (("client-a", "a" * 40), ("client-b", "b" * 40))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are not enforced by Windows chmod")
+def test_database_and_sidecars_use_private_permissions(tmp_path):
+    database_path = tmp_path / "private" / "nested" / "memora.sqlite3"
+    connection = connect(database_path, Settings())
+    connection.execute("CREATE TABLE permission_probe (value TEXT)")
+    assert stat.S_IMODE(database_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(database_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(database_path.parent.parent.stat().st_mode) == 0o700
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{database_path}{suffix}")
+        if sidecar.exists():
+            assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    connection.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are not enforced by Windows chmod")
+def test_existing_database_permissions_are_restricted(tmp_path):
+    database_path = tmp_path / "existing.sqlite3"
+    initial = sqlite3.connect(database_path)
+    initial.execute("CREATE TABLE permission_probe (value TEXT)")
+    initial.close()
+    database_path.chmod(0o644)
+
+    connection = connect(database_path, Settings())
+    assert stat.S_IMODE(database_path.stat().st_mode) == 0o600
+    connection.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics differ on Windows")
+def test_database_symlink_is_rejected(tmp_path):
+    target = tmp_path / "real.sqlite3"
+    sqlite3.connect(target).close()
+    alias = tmp_path / "alias.sqlite3"
+    alias.symlink_to(target)
+
+    with pytest.raises(DatabaseCapabilityError, match="must not be symlinks"):
+        connect(alias, Settings())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics differ on Windows")
+def test_sqlite_sidecar_symlink_is_rejected(tmp_path):
+    database_path = tmp_path / "memora.sqlite3"
+    sqlite3.connect(database_path).close()
+    sidecar_target = tmp_path / "sidecar-target"
+    sidecar_target.write_text("not a SQLite sidecar", encoding="utf-8")
+    Path(f"{database_path}-wal").symlink_to(sidecar_target)
+
+    with pytest.raises(DatabaseCapabilityError, match="must not be symlinks"):
+        connect(database_path, Settings())
