@@ -158,6 +158,8 @@ def main() -> int:
 
             if args.input.resolve() == args.output.resolve():
                 raise ValueError("review_output_must_not_overwrite_input")
+            if args.output.exists():
+                raise ValueError("review_output_already_exists")
 
             original = args.input.read_text(encoding="utf-8")
             validate_teacher_dataset_jsonl(original, tokens)
