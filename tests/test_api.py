@@ -386,10 +386,12 @@ def test_api_uses_authenticated_client_identity_for_ingest_provenance(tmp_path):
 
         with connect(settings.database_path, settings) as connection:
             row = connection.execute(
-                "SELECT caller_id FROM episodes WHERE id = ?",
+                """SELECT decided_by FROM origin_decisions
+                   WHERE origin_id = (SELECT origin_id FROM episodes WHERE id = ?)
+                   ORDER BY created_at DESC LIMIT 1""",
                 (response.json()["episode_id"],),
             ).fetchone()
-        assert row["caller_id"] == "test-client"
+        assert row["decided_by"] == "test-client"
 
 
 def test_api_rejects_caller_identity_spoofing_in_ingest_payload(tmp_path):
