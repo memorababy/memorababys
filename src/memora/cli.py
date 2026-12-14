@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -19,7 +21,12 @@ from memora.redaction import (
 from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
-from memora.teacher_dataset import validate_teacher_dataset_jsonl
+from memora.teacher_dataset import (
+    reviewer_id_for_token,
+    reviewer_tokens_from_env,
+    sign_teacher_dataset_record,
+    validate_teacher_dataset_jsonl,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,6 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     teacher = subparsers.add_parser("teacher-data-validate", help="validate a synthetic teacher dataset JSONL file")
     teacher.add_argument("--input", type=Path, required=True)
+
+    review = subparsers.add_parser("teacher-data-review", help="interactively approve or reject teacher-proposed labels")
+    review.add_argument("--input", type=Path, required=True)
+    review.add_argument("--output", type=Path, required=True)
 
     plan = subparsers.add_parser("redaction-plan", help="create a non-destructive redaction plan")
     plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
@@ -71,7 +82,10 @@ def main() -> int:
 
     if args.command == "teacher-data-validate":
         try:
-            dataset_report = validate_teacher_dataset_jsonl(args.input.read_text(encoding="utf-8"))
+            dataset_report = validate_teacher_dataset_jsonl(
+                args.input.read_text(encoding="utf-8"),
+                reviewer_tokens_from_env(),
+            )
         except (ValueError, OSError) as exc:
             print(
                 json.dumps({"status": "error", "code": "dataset_validation_failed", "detail": str(exc)}),
@@ -80,6 +94,80 @@ def main() -> int:
             return 2
         print(json.dumps(asdict(dataset_report), indent=2))
         return 0
+
+
+    if args.command == "teacher-data-review":
+        temporary_path: Path | None = None
+        try:
+            tokens = reviewer_tokens_from_env()
+            if not tokens:
+                raise ValueError("no_dataset_reviewer_credentials_configured")
+            reviewer_token = getpass.getpass("MEMORA dataset reviewer token: ")
+            reviewer_id = reviewer_id_for_token(tokens, reviewer_token)
+            if reviewer_id is None:
+                raise ValueError("invalid_dataset_reviewer_credentials")
+
+            if args.input.resolve() == args.output.resolve():
+                raise ValueError("review_output_must_not_overwrite_input")
+
+            original = args.input.read_text(encoding="utf-8")
+            validate_teacher_dataset_jsonl(original, tokens)
+            records = [json.loads(line) for line in original.splitlines() if line.strip()]
+            reviewed = 0
+
+            for record in records:
+                if record["annotation_status"] != "proposed":
+                    continue
+                print(f"\\nEXAMPLE: {record['example_id']} | split={record['split']} | teacher={record['teacher_id']}")
+                print("SOURCE TEXT:")
+                print(record["source_text"])
+                print("PROPOSED EXTRACTION:")
+                print(json.dumps(record["extraction"], ensure_ascii=False, indent=2))
+                decision = ""
+                while decision not in {"a", "r", "s"}:
+                    decision = input("Accept [a], reject [r], or skip [s]? ").strip().lower()
+                if decision == "s":
+                    continue
+                status = "accepted" if decision == "a" else "rejected"
+                signed = sign_teacher_dataset_record(
+                    record,
+                    reviewer_id=reviewer_id,
+                    reviewer_token=reviewer_token,
+                    decision=status,
+                )
+                record.clear()
+                record.update(signed)
+                reviewed += 1
+
+            output_content = "".join(
+                json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\\n"
+                for record in records
+            )
+            report = validate_teacher_dataset_jsonl(output_content, tokens)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.output.parent,
+                prefix=f".{args.output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                temporary_file.write(output_content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            os.replace(temporary_path, args.output)
+            print(json.dumps({"reviewed_this_session": reviewed, **asdict(report)}, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+            print(
+                json.dumps({"status": "error", "code": "dataset_review_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
 
     settings = Settings.from_env()
     database_path = args.database or settings.database_path
