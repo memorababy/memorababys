@@ -216,6 +216,9 @@ def validate_training_jsonl(contents: str) -> TrainingDataReport:
         return TrainingDataReport(0, 0, 0, 0, 0, 0, (issue,), ())
 
     lines = contents.splitlines()
+    if not lines:
+        issue = TrainingDataIssue(0, None, "empty_dataset")
+        return TrainingDataReport(0, 0, 0, 0, 0, 0, (issue,), ())
     if len(lines) > _MAX_RECORDS:
         issue = TrainingDataIssue(0, None, "too_many_records")
         return TrainingDataReport(0, 0, 0, 0, 0, 0, (issue,), ())
