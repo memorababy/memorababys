@@ -162,3 +162,36 @@ def test_committed_seed_corpus_is_valid_but_not_training_ready():
     assert report.training_eligible == 0
     assert report.evaluation_eligible == 0
     assert report.unique_groups == 10
+
+def test_seed_annotations_preserve_hedging_hypotheticals_and_ambiguity():
+    dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
+    records = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines()]
+    by_id = {record["example_id"]: record for record in records}
+
+    mina_claim = by_id["seed-005"]["extraction"]["claims"][0]
+    assert mina_claim["predicate_id"] == "has_attribute"
+    assert mina_claim["object_value"] == "might move to Oslo next year"
+    mina_evidence = mina_claim["evidence"][0]
+    assert mina_evidence["hedged"] is True
+    assert mina_evidence["time_notes"] == {"expression": "next year", "resolved": False}
+
+    ambiguous = by_id["seed-004"]["extraction"]
+    assert {entity["ref"] for entity in ambiguous["entities"]} == {"maya", "zoe"}
+    assert ambiguous["claims"] == []
+
+    same_names = by_id["seed-007"]["extraction"]["entities"]
+    assert len(same_names) == 2
+    assert same_names[0]["name"] == same_names[1]["name"] == "Jordan"
+    assert same_names[0]["ref"] != same_names[1]["ref"]
+
+    alex_claims = by_id["seed-008"]["extraction"]["claims"]
+    assert [(claim["polarity"], claim["valid_from"]) for claim in alex_claims] == [
+        ("negated", "2022"),
+        ("affirmed", "2024"),
+    ]
+
+    hypothetical = by_id["seed-010"]["extraction"]["claims"][0]["evidence"][0]
+    assert hypothetical["mode"] == "hypothetical"
+
+    kai_evidence = by_id["seed-009"]["extraction"]["claims"][0]["evidence"][0]
+    assert kai_evidence["time_notes"] == {"expression": "On Monday", "resolved": False}
