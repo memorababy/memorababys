@@ -135,8 +135,12 @@ def validate_reviewer_tokens(tokens: Mapping[str, str]) -> dict[str, str]:
     for reviewer_id, token in tokens.items():
         if not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reviewer_id):
             raise ValueError("invalid_reviewer_id")
-        if not isinstance(token, str) or len(token) < 32:
-            raise ValueError("reviewer_tokens_must_contain_at_least_32_characters")
+        if not isinstance(token, str) or not 32 <= len(token) <= 512:
+            raise ValueError("reviewer_tokens_must_contain_between_32_and_512_characters")
+        try:
+            token.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("reviewer_tokens_must_be_valid_utf8") from exc
         if token in seen_secrets or reviewer_id in clean:
             raise ValueError("reviewer_ids_and_tokens_must_be_unique")
         clean[reviewer_id] = token
@@ -148,19 +152,29 @@ def reviewer_tokens_from_env() -> dict[str, str]:
     """Load reviewer secrets from a local environment variable."""
     raw = os.getenv("MEMORA_DATASET_REVIEWER_TOKENS", "{}")
     try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("MEMORA_DATASET_REVIEWER_TOKENS_must_be_a_JSON_object") from exc
+        parsed = json.loads(
+            raw,
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonstandard_json_constant,
+        )
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ValueError("MEMORA_DATASET_REVIEWER_TOKENS_must_be_a_strict_JSON_object") from exc
     if not isinstance(parsed, dict):
         raise ValueError("MEMORA_DATASET_REVIEWER_TOKENS_must_be_a_JSON_object")
     return validate_reviewer_tokens(parsed)
 
 
 def reviewer_id_for_token(tokens: Mapping[str, str], token: str) -> str | None:
-    """Resolve a reviewer identity from a secret using constant-time comparisons."""
+    """Resolve a reviewer identity from a secret using constant-time byte comparisons."""
+    if not isinstance(token, str):
+        raise ValueError("reviewer_token_must_be_text")
+    try:
+        candidate = token.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
     matched: str | None = None
     for reviewer_id, configured_token in validate_reviewer_tokens(tokens).items():
-        if hmac.compare_digest(token, configured_token):
+        if hmac.compare_digest(candidate, configured_token.encode("utf-8")):
             matched = reviewer_id
     return matched
 
@@ -192,8 +206,12 @@ def sign_teacher_dataset_record(
     """Create a signed decision bound to the exact source, split and annotation."""
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reviewer_id):
         raise ValueError("invalid_reviewer_id")
-    if len(reviewer_token) < 32:
-        raise ValueError("reviewer_token_must_contain_at_least_32_characters")
+    if not isinstance(reviewer_token, str) or not 32 <= len(reviewer_token) <= 512:
+        raise ValueError("reviewer_token_must_contain_between_32_and_512_characters")
+    try:
+        reviewer_token_bytes = reviewer_token.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("reviewer_token_must_be_valid_utf8") from exc
     timestamp = reviewed_at or datetime.now(UTC)
     draft = dict(record_data)
     draft["annotation_status"] = decision
@@ -204,7 +222,7 @@ def sign_teacher_dataset_record(
         "signature": "0" * 64,
     }
     record = TeacherDatasetRecord.model_validate(draft)
-    signature = hmac.new(reviewer_token.encode("utf-8"), _review_message(record), hashlib.sha256).hexdigest()
+    signature = hmac.new(reviewer_token_bytes, _review_message(record), hashlib.sha256).hexdigest()
     signed = record.model_dump(mode="json")
     assert signed["review"] is not None
     signed["review"]["signature"] = signature
@@ -251,7 +269,7 @@ def export_accepted_teacher_data_jsonl(
             "group_id": record.group_id,
             "split": record.split,
             "input_text": record.source_text,
-            "target": record.extraction.model_dump(mode="json"),
+            "target": record.extraction.model_dump(mode="json", include={"entities", "claims"}),
         }
         exported.append(
             json.dumps(

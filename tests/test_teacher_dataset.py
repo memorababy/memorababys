@@ -8,7 +8,10 @@ import pytest
 
 from memora.teacher_dataset import (
     export_accepted_teacher_data_jsonl,
+    reviewer_id_for_token,
+    reviewer_tokens_from_env,
     sign_teacher_dataset_record,
+    validate_reviewer_tokens,
     validate_teacher_dataset_jsonl,
 )
 
@@ -262,7 +265,7 @@ def test_rejected_signed_examples_are_never_training_eligible():
 def test_reviewer_credentials_must_be_long_and_unique():
     from memora.teacher_dataset import validate_reviewer_tokens
 
-    with pytest.raises(ValueError, match="at_least_32"):
+    with pytest.raises(ValueError, match="between_32_and_512"):
         validate_reviewer_tokens({"reviewer": "short"})
     shared = "shared-secret-" + "x" * 40
     with pytest.raises(ValueError, match="unique"):
@@ -319,6 +322,7 @@ def test_training_export_includes_only_signed_accepted_records_for_requested_spl
     assert train_rows[0]["split"] == "train"
     assert train_rows[0]["input_text"] == '🧠 Ada said, "I like pears."'
     assert train_rows[0]["target"]["claims"][0]["object_value"] == "likes pears"
+    assert set(train_rows[0]["target"]) == {"entities", "claims"}
     assert "review" not in train_rows[0]
     assert "signature" not in train_export
 
@@ -407,3 +411,56 @@ def test_teacher_batch_two_preserves_negation_attribution_uncertainty_and_noncla
 
     hypothetical = by_id["seed-020"]["extraction"]["claims"][0]["evidence"][0]
     assert hypothetical["mode"] == "hypothetical"
+
+
+
+def test_reviewer_token_lookup_supports_unicode_secrets_without_string_compare_errors():
+    token = "秘密のレビュー担当者-" + "é" * 32
+    tokens = {"reviewer-unicode": token}
+    assert reviewer_id_for_token(tokens, token) == "reviewer-unicode"
+    assert reviewer_id_for_token(tokens, token + "x") is None
+
+
+def test_reviewer_token_lookup_rejects_non_text_input():
+    with pytest.raises(ValueError, match="reviewer_token_must_be_text"):
+        reviewer_id_for_token({"reviewer": "x" * 32}, None)  # type: ignore[arg-type]
+
+
+def test_reviewer_credentials_have_a_bounded_length():
+    with pytest.raises(ValueError, match="between_32_and_512"):
+        validate_reviewer_tokens({"reviewer": "x" * 513})
+
+
+def test_reviewer_environment_rejects_duplicate_json_keys(monkeypatch):
+    monkeypatch.setenv(
+        "MEMORA_DATASET_REVIEWER_TOKENS",
+        '{"reviewer":"first-secret-123456789012345678901234567890","reviewer":"second-secret-123456789012345678901234567890"}',
+    )
+    with pytest.raises(ValueError, match="strict_JSON_object"):
+        reviewer_tokens_from_env()
+
+
+def test_reviewer_environment_rejects_nonstandard_json_constants(monkeypatch):
+    monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", '{"reviewer":NaN}')
+    with pytest.raises(ValueError, match="strict_JSON_object"):
+        reviewer_tokens_from_env()
+
+
+
+def test_reviewer_credentials_reject_unpaired_unicode_surrogates():
+    invalid_token = "\ud800" * 32
+    with pytest.raises(ValueError, match="valid_utf8"):
+        validate_reviewer_tokens({"reviewer": invalid_token})
+    assert reviewer_id_for_token({"reviewer": "x" * 32}, invalid_token) is None
+
+
+
+def test_review_signing_rejects_unpaired_unicode_surrogate():
+    proposal = _record('🧠 Ada said, "I like pears."')
+    with pytest.raises(ValueError, match="reviewer_token_must_be_valid_utf8"):
+        sign_teacher_dataset_record(
+            proposal,
+            reviewer_id="reviewer-one",
+            reviewer_token="\ud800" * 32,
+            decision="accepted",
+        )
