@@ -1,11 +1,14 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
+from __future__ import annotations
+
+import hmac
 import sqlite3
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from memora.claims import ExtractionPayload, store_extraction
@@ -50,14 +53,12 @@ class RedactionPlanRequest(BaseModel):
     target_kind: Literal["episode", "source", "origin", "entity"]
     target_id: str = Field(min_length=1, max_length=128)
     reason_code: Literal["subject_request", "entered_in_error", "legal", "retention"]
-    requested_by: str = Field(min_length=1, max_length=128)
 
 
 class RedactionExecuteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_plan_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    approved_by: str = Field(min_length=1, max_length=128)
 
 
 class ExtractionResponse(BaseModel):
@@ -88,6 +89,38 @@ class EpisodeResponse(BaseModel):
     occurred_at: str | None
     language: str | None
     segments: list[SegmentResponse]
+
+
+def _authenticated_redaction_operator(settings: Settings, authorization: str | None) -> str:
+    """Resolve a redaction operator from a configured bearer token.
+
+    Operator identities are derived from trusted server configuration, never
+    from request JSON. No credentials configured means destructive API routes
+    are disabled rather than silently running without authentication.
+    """
+    if not settings.redaction_operator_tokens:
+        raise HTTPException(status_code=503, detail={"code": "redaction_api_disabled"})
+
+    scheme, separator, token = (authorization or "").partition(" ")
+    if not separator or scheme.lower() != "bearer" or not token:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "redaction_auth_required"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    matched_operator: str | None = None
+    for operator, configured_token in settings.redaction_operator_tokens:
+        if hmac.compare_digest(token, configured_token):
+            matched_operator = operator
+
+    if matched_operator is None:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_redaction_credentials"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return matched_operator
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -196,7 +229,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def create_redaction_plan(
         request: RedactionPlanRequest,
         connection: ConnectionDependency,
+        authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
+        operator = _authenticated_redaction_operator(active, authorization)
         try:
             result = plan_redaction(
                 connection,
@@ -204,7 +239,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request.target_kind,
                 request.target_id,
                 request.reason_code,
-                request.requested_by,
+                operator,
             )
         except RedactionError as exc:
             raise HTTPException(status_code=404, detail={"code": "redaction_target_not_found_or_invalid"}) from exc
@@ -215,14 +250,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redaction_id: str,
         request: RedactionExecuteRequest,
         connection: ConnectionDependency,
+        authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
+        operator = _authenticated_redaction_operator(active, authorization)
         try:
             result = execute_redaction(
                 connection,
                 active,
                 redaction_id,
                 request.expected_plan_sha256,
-                request.approved_by,
+                operator,
             )
         except RedactionError as exc:
             raise HTTPException(status_code=409, detail={"code": "redaction_plan_rejected"}) from exc
