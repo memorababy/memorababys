@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from memora.cli import main
 
 
@@ -273,6 +275,67 @@ def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypa
 
 
 
+def test_cli_training_export_refuses_to_overwrite_existing_output(tmp_path, monkeypatch, capsys):
+    from memora.teacher_dataset import sign_teacher_dataset_record
+
+    reviewer_token = "private-reviewer-token-" + "r" * 40
+    monkeypatch.setenv(
+        "MEMORA_DATASET_REVIEWER_TOKENS",
+        json.dumps({"reviewer-one": reviewer_token}),
+    )
+    source_text = "Synthetic approved training example."
+    proposal = {
+        "schema_version": 1,
+        "example_id": "export-no-clobber-1",
+        "group_id": "export-no-clobber-group-1",
+        "split": "train",
+        "synthetic": True,
+        "source_text": source_text,
+        "source_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+        "teacher_id": "gpt-6",
+        "teacher_version": "proposal-v1",
+        "annotation_status": "proposed",
+        "review": None,
+        "extraction": {
+            "extractor_name": "gpt-6.teacher",
+            "extractor_version": "proposal-v1",
+            "entities": [],
+            "claims": [],
+        },
+    }
+    signed = sign_teacher_dataset_record(
+        proposal,
+        reviewer_id="reviewer-one",
+        reviewer_token=reviewer_token,
+        decision="accepted",
+    )
+    source_path = tmp_path / "reviewed.jsonl"
+    output_path = tmp_path / "train.jsonl"
+    source_path.write_text(json.dumps(signed) + chr(10), encoding="utf-8")
+    original_output = "preserve this previous export exactly"
+    output_path.write_text(original_output, encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-export",
+            "--input",
+            str(source_path),
+            "--output",
+            str(output_path),
+            "--split",
+            "train",
+        ],
+    )
+
+    assert main() == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "dataset_export_failed"
+    assert error["detail"] == "export_output_already_exists"
+    assert output_path.read_text(encoding="utf-8") == original_output
+
+
+
 def test_cli_review_refuses_to_overwrite_existing_output(tmp_path, monkeypatch, capsys):
     reviewer_token = "private-reviewer-token-" + "r" * 40
     monkeypatch.setenv(
@@ -359,3 +422,19 @@ def test_cli_teacher_review_filters_split_and_limits_session(tmp_path, monkeypat
     assert len(accepted) == 1
     assert accepted[0]["split"] == "test"
     assert sum(record["annotation_status"] == "accepted" for record in records if record["split"] != "test") == 0
+
+
+
+def test_atomic_dataset_publication_rejects_destination_created_after_precheck(tmp_path):
+    from memora.cli import _publish_new_file
+
+    temporary_path = tmp_path / ".dataset.tmp"
+    output_path = tmp_path / "dataset.jsonl"
+    temporary_path.write_text("new reviewed data", encoding="utf-8")
+    output_path.write_text("concurrent writer's data", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="review_output_already_exists"):
+        _publish_new_file(temporary_path, output_path, conflict_error="review_output_already_exists")
+
+    assert output_path.read_text(encoding="utf-8") == "concurrent writer's data"
+    assert temporary_path.read_text(encoding="utf-8") == "new reviewed data"

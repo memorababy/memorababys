@@ -79,6 +79,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+
+def _publish_new_file(temporary_path: Path, output_path: Path, *, conflict_error: str) -> None:
+    """Atomically publish a completed file without ever replacing an existing path.
+
+    The temporary file is created in the destination directory, so the hard link
+    is on the same filesystem and creation fails atomically if the destination
+    already exists (including when another process wins the race).
+    """
+    try:
+        os.link(temporary_path, output_path)
+    except FileExistsError as exc:
+        raise ValueError(conflict_error) from exc
+    temporary_path.unlink()
+
+
 def _prompt_redaction_operator(settings: Settings) -> str:
     """Read a bearer secret without echoing it and return its trusted identity."""
     if not settings.redaction_operator_tokens:
@@ -120,6 +135,8 @@ def main() -> int:
         try:
             if args.input.resolve() == args.output.resolve():
                 raise ValueError("export_output_must_not_overwrite_input")
+            if args.output.exists():
+                raise ValueError("export_output_already_exists")
             tokens = reviewer_tokens_from_env()
             output_content = export_accepted_teacher_data_jsonl(
                 args.input.read_text(encoding="utf-8"),
@@ -139,7 +156,7 @@ def main() -> int:
                 temporary_file.write(output_content)
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
-            os.replace(export_temporary_path, args.output)
+            _publish_new_file(export_temporary_path, args.output, conflict_error="export_output_already_exists")
             print(json.dumps({
                 "status": "ok",
                 "split": args.split,
@@ -245,7 +262,7 @@ def main() -> int:
                 temporary_file.write(output_content)
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
-            os.replace(temporary_path, args.output)
+            _publish_new_file(temporary_path, args.output, conflict_error="review_output_already_exists")
             print(
                 json.dumps(
                     {
