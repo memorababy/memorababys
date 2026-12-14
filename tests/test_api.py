@@ -5,10 +5,16 @@ from fastapi.testclient import TestClient
 from memora.api.app import create_app
 from memora.config import Settings
 
+API_TOKEN = "memora-test-api-token-" + "x" * 32
+
+
+def _settings(**kwargs):
+    return Settings(api_access_tokens=(API_TOKEN,), **kwargs)
+
 
 def test_api_ingest_then_fetch_round_trip(tmp_path):
     settings = Settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         response = client.post(
             "/v1/ingest",
             json={
@@ -304,7 +310,7 @@ def test_provider_extract_endpoint_validates_and_stores_adapter_output(tmp_path)
             )
 
     settings = Settings(database_path=tmp_path / "provider.sqlite3", namespace="provider-test")
-    with TestClient(create_app(settings, extraction_provider=FakeProvider())) as client:
+    with TestClient(create_app(settings, extraction_provider=FakeProvider()), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         stored = client.post("/v1/ingest", json={"text": 'Linus said "I eat cakes".'})
         episode_id = stored.json()["episode_id"]
 
