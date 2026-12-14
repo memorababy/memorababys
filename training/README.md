@@ -91,6 +91,6 @@ memora teacher-data-evaluate --dataset training/seed/reviewed.jsonl --prediction
 memora teacher-data-evaluate --dataset training/seed/reviewed.jsonl --predictions artifacts/student/test.jsonl --split test
 ```
 
-The report includes micro-precision/recall/F1 for entity mentions, claim cores and exact evidence spans, plus accuracy for polarity, temporal values, assertion mode, hedging and attribution chains. Missing predictions count as abstentions. Use validation results for model selection; reserve the test split for final reporting and do not tune on it.
+The report includes micro-precision/recall/F1 for entity mentions, claim cores and exact evidence spans, plus accuracy for polarity, temporal values, assertion mode, hedging and attribution chains. Entity references in claim scoring are aligned by their first mention anchor, while all mention spans are scored independently. Missing predictions count as abstentions. Use validation results for model selection; reserve the test split for final reporting and do not tune on it.
 
 The current corpus contains no signed accepted labels, so evaluation is intentionally unavailable until a reviewer has curated examples in the requested split.
