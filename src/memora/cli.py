@@ -145,7 +145,7 @@ def main() -> int:
                 json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
                 for record in records
             )
-            report = validate_teacher_dataset_jsonl(output_content, tokens)
+            review_report = validate_teacher_dataset_jsonl(output_content, tokens)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
                 mode="w",
@@ -160,7 +160,7 @@ def main() -> int:
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
             os.replace(temporary_path, args.output)
-            print(json.dumps({"reviewed_this_session": reviewed, **asdict(report)}, indent=2))
+            print(json.dumps({"reviewed_this_session": reviewed, **asdict(review_report)}, indent=2))
             return 0
         except (ValueError, OSError, EOFError) as exc:
             if temporary_path is not None:
