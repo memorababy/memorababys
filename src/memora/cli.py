@@ -11,6 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
+from memora.backup import BackupError, create_backup, prune_backups, restore_backup, verify_backup
 from memora.config import Settings
 from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
@@ -39,6 +40,20 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("init-db", help="check SQLite, apply migrations and initialize the database")
     subparsers.add_parser("check", help="run SQLite and MEMORA integrity checks")
     subparsers.add_parser("version", help="print the MEMORA version")
+
+    backup_create = subparsers.add_parser("backup-create", help="create a verified SQLite snapshot")
+    backup_create.add_argument("--directory", type=Path, default=Path("data/backups"))
+
+    backup_verify = subparsers.add_parser("backup-verify", help="verify a SQLite backup without modifying it")
+    backup_verify.add_argument("--input", type=Path, required=True)
+
+    backup_restore = subparsers.add_parser("backup-restore", help="restore a verified backup into a new database file")
+    backup_restore.add_argument("--input", type=Path, required=True)
+    backup_restore.add_argument("--output", type=Path, required=True)
+
+    backup_prune = subparsers.add_parser("backup-prune", help="prune expired MEMORA backups")
+    backup_prune.add_argument("--directory", type=Path, default=Path("data/backups"))
+    backup_prune.add_argument("--retention-days", type=int)
 
     teacher = subparsers.add_parser("teacher-data-validate", help="validate a synthetic teacher dataset JSONL file")
     teacher.add_argument("--input", type=Path, required=True)
@@ -288,6 +303,27 @@ def main() -> int:
     settings = Settings.from_env()
     database_path = args.database or settings.database_path
     try:
+        if args.command == "backup-create":
+            initialize(database_path, settings)
+            report = create_backup(database_path, args.directory, settings)
+            print(json.dumps(asdict(report), indent=2))
+            return 0
+
+        if args.command == "backup-verify":
+            report = verify_backup(args.input)
+            print(json.dumps(asdict(report), indent=2))
+            return 0
+
+        if args.command == "backup-restore":
+            report = restore_backup(args.input, args.output)
+            print(json.dumps(asdict(report), indent=2))
+            return 0
+
+        if args.command == "backup-prune":
+            retention_days = args.retention_days or settings.backup_retention_days
+            report = prune_backups(args.directory, retention_days=retention_days)
+            print(json.dumps(asdict(report), indent=2))
+            return 0
         if args.command == "init-db":
             report = initialize(database_path, settings)
             print(json.dumps({
