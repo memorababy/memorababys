@@ -71,14 +71,14 @@ def main() -> int:
 
     if args.command == "teacher-data-validate":
         try:
-            report = validate_teacher_dataset_jsonl(args.input.read_text(encoding="utf-8"))
+            dataset_report = validate_teacher_dataset_jsonl(args.input.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:
             print(
                 json.dumps({"status": "error", "code": "dataset_validation_failed", "detail": str(exc)}),
                 file=sys.stderr,
             )
             return 2
-        print(json.dumps(asdict(report), indent=2))
+        print(json.dumps(asdict(dataset_report), indent=2))
         return 0
 
     settings = Settings.from_env()
