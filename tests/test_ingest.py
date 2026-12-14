@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 import pytest
 
@@ -14,7 +14,7 @@ def test_split_text_preserves_every_character_and_offsets():
     assert "".join(segment.text for segment in segments) == text
     assert segments[0].start_char == 0
     assert segments[-1].end_char == len(text)
-    for previous, current in zip(segments, segments[1:]):
+    for previous, current in zip(segments, segments[1:], strict=False):
         assert previous.end_char == current.start_char
     for segment in segments:
         assert text[segment.start_char:segment.end_char] == segment.text

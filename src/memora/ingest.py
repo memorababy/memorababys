@@ -9,9 +9,10 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Mapping
+from typing import Any
 
 from memora.clock import Clock, utc_timestamp
 from memora.config import Settings

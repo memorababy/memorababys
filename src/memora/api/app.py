@@ -1,9 +1,8 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
-from __future__ import annotations
-
 import sqlite3
-from collections.abc import Generator
-from typing import Any, Literal
+from collections.abc import AsyncIterator, Generator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -58,6 +57,11 @@ class EpisodeResponse(BaseModel):
 def create_app(settings: Settings | None = None) -> FastAPI:
     active = settings or Settings.from_env()
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        initialize(active.database_path, active)
+        yield
+
     def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
         connection = connect(active.database_path, active)
         try:
@@ -65,30 +69,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             connection.close()
 
+    ConnectionDependency = Annotated[sqlite3.Connection, Depends(connection_dependency)]
     app = FastAPI(
         title="MEMORA",
         version="0.1.0",
         description="A provenance-first memory component. This milestone stores synthetic text; it does not extract facts.",
+        lifespan=lifespan,
     )
 
-    @app.on_event("startup")
-    def prepare_database() -> None:
-        initialize(active.database_path, active)
-
     @app.get("/health")
-    def health(
-        connection: sqlite3.Connection = Depends(connection_dependency),
-    ) -> dict[str, str]:
+    def health(connection: ConnectionDependency) -> dict[str, str]:
         report = check_database(connection)
         if not report.ok:
             raise HTTPException(status_code=503, detail={"code": "database_integrity_failed"})
         return {"status": "ok"}
 
     @app.post("/v1/ingest", response_model=IngestResponse, status_code=201)
-    def ingest_endpoint(
-        request: IngestRequest,
-        connection: sqlite3.Connection = Depends(connection_dependency),
-    ) -> IngestResponse:
+    def ingest_endpoint(request: IngestRequest, connection: ConnectionDependency) -> IngestResponse:
         try:
             result = ingest_text(
                 connection,
@@ -118,10 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)
-    def get_episode_endpoint(
-        episode_id: str,
-        connection: sqlite3.Connection = Depends(connection_dependency),
-    ) -> EpisodeResponse:
+    def get_episode_endpoint(episode_id: str, connection: ConnectionDependency) -> EpisodeResponse:
         episode = fetch_episode(connection, active, episode_id)
         if episode is None:
             raise HTTPException(status_code=404, detail={"code": "episode_not_found"})
