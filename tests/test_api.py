@@ -67,3 +67,44 @@ def test_api_scopes_episode_lookup_to_namespace(tmp_path):
     with TestClient(create_app(Settings(database_path=database_path, namespace="two"))) as second_client:
         response = second_client.get(f"/v1/episodes/{episode_id}")
         assert response.status_code == 404
+
+
+def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
+    settings = Settings(database_path=tmp_path / "api.sqlite3", namespace="api-claims")
+    text = 'Linus said: "I eat cakes."'
+    start = text.index("I eat cakes")
+    payload = {
+        "extractor_name": "deepseek-teacher",
+        "extractor_version": "sample-0",
+        "entities": [{
+            "ref": "linus",
+            "entity_type": "person",
+            "name": "Linus",
+            "mentions": [{"start_char": 0, "end_char": 5, "confidence": 0.99}],
+        }],
+        "claims": [{
+            "subject_ref": "linus",
+            "predicate_id": "has_attribute",
+            "object_value": "eats cakes",
+            "evidence": [{
+                "start_char": start,
+                "end_char": start + len("I eat cakes"),
+                "quote": "I eat cakes",
+                "mode": "stated",
+                "extraction_confidence": 0.91,
+                "attributions": [{"entity_ref": "linus", "act": "said"}],
+            }],
+        }],
+    }
+    with TestClient(create_app(settings)) as client:
+        created = client.post("/v1/ingest", json={"text": text})
+        episode_id = created.json()["episode_id"]
+        first = client.post(f"/v1/episodes/{episode_id}/extractions", json=payload)
+        assert first.status_code == 201
+        assert first.json()["created"] is True
+        assert first.json()["stats"]["claims_created"] == 1
+
+        replay = client.post(f"/v1/episodes/{episode_id}/extractions", json=payload)
+        assert replay.status_code == 200
+        assert replay.json()["created"] is False
+        assert replay.json()["extraction_run_id"] == first.json()["extraction_run_id"]

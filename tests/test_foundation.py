@@ -18,7 +18,7 @@ def test_startup_applies_all_migrations_and_is_repeatable(tmp_path):
     db_path = tmp_path / "memora.sqlite3"
     first = initialize(db_path)
     second = initialize(db_path)
-    assert first.applied_migrations == ("0001_initial.sql", "0002_seed_predicates.sql")
+    assert first.applied_migrations == ("0001_initial.sql", "0002_seed_predicates.sql", "0003_extraction_payload_hash.sql")
     assert second.applied_migrations == ()
     assert first.integrity.ok and second.integrity.ok
 

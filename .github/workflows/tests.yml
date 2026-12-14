@@ -21,3 +21,5 @@ jobs:
         run: pytest -q
       - name: Check lint
         run: ruff check .
+      - name: Check types
+        run: mypy src/memora

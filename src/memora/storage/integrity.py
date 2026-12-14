@@ -63,9 +63,15 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
                   OR substr(e.content, s.start_char + 1, s.end_char - s.start_char) <> s.text LIMIT 1""",
         ),
         (
+            "invalid_mention_span",
+            """SELECT m.id FROM mentions m JOIN episodes e ON e.id = m.episode_id
+               WHERE e.content IS NULL OR m.start_char < 0 OR m.end_char > length(e.content)
+                  OR substr(e.content, m.start_char + 1, m.end_char - m.start_char) <> m.surface LIMIT 1""",
+        ),
+        (
             "invalid_evidence_quote",
             """SELECT ce.id FROM claim_evidence ce JOIN episodes e ON e.id = ce.episode_id
-               WHERE e.content IS NULL OR ce.end_char > length(e.content)
+               WHERE e.content IS NULL OR ce.start_char < 0 OR ce.end_char > length(e.content)
                   OR substr(e.content, ce.start_char + 1, ce.end_char - ce.start_char) <> ce.quote LIMIT 1""",
         ),
         (
@@ -87,6 +93,70 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
             "namespace_mismatch_claim_subject",
             """SELECT c.id FROM claims c JOIN entities ent ON ent.id = c.subject_id
                WHERE c.namespace <> ent.namespace LIMIT 1""",
+        ),
+        (
+            "namespace_mismatch_claim_object",
+            """SELECT c.id FROM claims c JOIN entities ent ON ent.id = c.object_entity_id
+               WHERE c.namespace <> ent.namespace LIMIT 1""",
+        ),
+        (
+            "namespace_mismatch_entity_name",
+            """SELECT n.id FROM entity_names n
+               JOIN entities ent ON ent.id = n.entity_id
+               JOIN episodes ep ON ep.id = n.episode_id
+               WHERE ent.namespace <> ep.namespace LIMIT 1""",
+        ),
+        (
+            "namespace_mismatch_entity_identifier",
+            """SELECT i.id FROM entity_identifiers i
+               JOIN entities ent ON ent.id = i.entity_id
+               JOIN episodes ep ON ep.id = i.episode_id
+               WHERE i.namespace <> ent.namespace OR i.namespace <> ep.namespace LIMIT 1""",
+        ),
+        (
+            "namespace_mismatch_mention",
+            """SELECT m.id FROM mentions m
+               JOIN episodes ep ON ep.id = m.episode_id
+               JOIN entities ent ON ent.id = m.entity_id
+               WHERE ep.namespace <> ent.namespace LIMIT 1""",
+        ),
+        (
+            "namespace_mismatch_claim_evidence",
+            """SELECT ce.id FROM claim_evidence ce
+               JOIN claims c ON c.id = ce.claim_id
+               JOIN episodes ep ON ep.id = ce.episode_id
+               WHERE c.namespace <> ep.namespace LIMIT 1""",
+        ),
+        (
+            "evidence_origin_mismatch",
+            """SELECT ce.id FROM claim_evidence ce
+               JOIN episodes ep ON ep.id = ce.episode_id
+               WHERE ce.origin_id <> ep.origin_id LIMIT 1""",
+        ),
+        (
+            "evidence_run_episode_mismatch",
+            """SELECT ce.id FROM claim_evidence ce
+               JOIN extraction_runs run ON run.id = ce.run_id
+               WHERE run.episode_id <> ce.episode_id LIMIT 1""",
+        ),
+        (
+            "mention_run_episode_mismatch",
+            """SELECT m.id FROM mentions m
+               JOIN extraction_runs run ON run.id = m.run_id
+               WHERE run.episode_id <> m.episode_id LIMIT 1""",
+        ),
+        (
+            "invalid_claim_object_kind",
+            """SELECT c.id FROM claims c
+               JOIN predicates p ON p.id = c.predicate_id
+               WHERE (p.object_kind = 'entity' AND c.object_entity_id IS NULL)
+                  OR (p.object_kind = 'literal' AND c.object_literal_json IS NULL)
+               LIMIT 1""",
+        ),
+        (
+            "missing_claim_fts_row",
+            """SELECT c.id FROM claims c LEFT JOIN claims_fts f ON f.claim_id = c.id
+               WHERE f.claim_id IS NULL LIMIT 1""",
         ),
         (
             "invalid_attribution_positions",
@@ -113,5 +183,11 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
     for code, sql in checks:
         if connection.execute(sql).fetchone() is not None:
             problems.append(code)
+
+    duplicate_fts = connection.execute(
+        "SELECT claim_id FROM claims_fts GROUP BY claim_id HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone()
+    if duplicate_fts is not None:
+        problems.append("duplicate_claim_fts_rows")
 
     return IntegrityReport(tuple(problems))
