@@ -93,4 +93,4 @@ memora teacher-data-evaluate --dataset training/seed/reviewed.jsonl --prediction
 
 The report includes micro-precision/recall/F1 for entity mentions, claim cores and exact evidence spans, plus accuracy for polarity, temporal values, assertion mode, hedging and attribution chains. Entity references in claim scoring are aligned by their first mention anchor, while all mention spans are scored independently. Missing predictions count as abstentions. Use validation results for model selection; reserve the test split for final reporting and do not tune on it.
 
-The current corpus contains no signed accepted labels, so evaluation is intentionally unavailable until a reviewer has curated examples in the requested split.
+The current corpus contains no signed accepted labels, so evaluation is intentionally unavailable until a reviewer has curated examples in the requested split. See [decision 0011](../docs/decisions/0011-leakage-safe-student-evaluation.md) for the metric and split contract.
