@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
-import memora.training_data as training_data
 import pathlib
+
+import memora.training_data as training_data
 
 
 DATASET_PATH = pathlib.Path(__file__).parents[1] / "datasets" / "synthetic" / "seed.jsonl"
