@@ -1,14 +1,16 @@
-"""Strict validation for synthetic teacher-proposed training examples.
+"""Strict validation and signed review for synthetic teacher-proposed examples."""
 
-A valid record is not automatically a correct annotation. Proposed labels remain
-ineligible for training until a human reviewer explicitly accepts them.
-"""
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import os
+import re
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -28,6 +30,7 @@ class HumanReview(DatasetInput):
     reviewer_id: str = Field(min_length=1, max_length=128)
     reviewed_at: AwareDatetime
     note: str | None = Field(default=None, max_length=2_000)
+    signature: str = Field(pattern=_HEX_SHA256)
 
 
 class TeacherDatasetRecord(DatasetInput):
@@ -54,9 +57,9 @@ class TeacherDatasetRecord(DatasetInput):
 
         needs_review = self.annotation_status in {"accepted", "rejected"}
         if needs_review and self.review is None:
-            raise ValueError("accepted or rejected annotations require human review metadata")
+            raise ValueError("accepted or rejected annotations require signed review metadata")
         if not needs_review and self.review is not None:
-            raise ValueError("proposed annotations must not include human review metadata")
+            raise ValueError("proposed annotations must not include review metadata")
 
         _validate_extraction(self.source_text, self.extraction)
         return self
@@ -108,12 +111,111 @@ def _validate_extraction(source_text: str, extraction: ExtractionPayload) -> Non
                     raise ValueError(f"claim_{claim_index}_unknown_attribution_ref")
 
 
-def validate_teacher_dataset_jsonl(content: str) -> TeacherDatasetReport:
-    """Validate JSONL records, source hashes, exact spans, and leakage-safe splits.
+def validate_reviewer_tokens(tokens: Mapping[str, str]) -> dict[str, str]:
+    """Validate and copy trusted reviewer credentials; tokens stay outside dataset files."""
+    if not isinstance(tokens, Mapping):
+        raise ValueError("reviewer_tokens_must_be_a_mapping")
+    clean: dict[str, str] = {}
+    seen_secrets: set[str] = set()
+    for reviewer_id, token in tokens.items():
+        if not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reviewer_id):
+            raise ValueError("invalid_reviewer_id")
+        if not isinstance(token, str) or len(token) < 32:
+            raise ValueError("reviewer_tokens_must_contain_at_least_32_characters")
+        if token in seen_secrets or reviewer_id in clean:
+            raise ValueError("reviewer_ids_and_tokens_must_be_unique")
+        clean[reviewer_id] = token
+        seen_secrets.add(token)
+    return clean
 
-    This validates structure and evidence offsets. It does not certify that an
-    interpretation is factually correct; proposed annotations need human review.
+
+def reviewer_tokens_from_env() -> dict[str, str]:
+    """Load reviewer secrets from a local environment variable."""
+    raw = os.getenv("MEMORA_DATASET_REVIEWER_TOKENS", "{}")
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("MEMORA_DATASET_REVIEWER_TOKENS_must_be_a_JSON_object") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("MEMORA_DATASET_REVIEWER_TOKENS_must_be_a_JSON_object")
+    return validate_reviewer_tokens(parsed)
+
+
+def reviewer_id_for_token(tokens: Mapping[str, str], token: str) -> str | None:
+    """Resolve a reviewer identity from a secret using constant-time comparisons."""
+    matched: str | None = None
+    for reviewer_id, configured_token in validate_reviewer_tokens(tokens).items():
+        if hmac.compare_digest(token, configured_token):
+            matched = reviewer_id
+    return matched
+
+
+def _review_message(record: TeacherDatasetRecord) -> bytes:
+    if record.review is None:
+        raise ValueError("review_metadata_required")
+    signed_record = record.model_dump(mode="json", exclude={"review"})
+    signed_review = record.review.model_dump(mode="json", exclude={"signature"})
+    payload = {"record": signed_record, "review": signed_review}
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def sign_teacher_dataset_record(
+    record_data: Mapping[str, Any],
+    *,
+    reviewer_id: str,
+    reviewer_token: str,
+    decision: Literal["accepted", "rejected"],
+    note: str | None = None,
+    reviewed_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Create a signed decision bound to the exact source, split and annotation."""
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reviewer_id):
+        raise ValueError("invalid_reviewer_id")
+    if len(reviewer_token) < 32:
+        raise ValueError("reviewer_token_must_contain_at_least_32_characters")
+    timestamp = reviewed_at or datetime.now(UTC)
+    draft = dict(record_data)
+    draft["annotation_status"] = decision
+    draft["review"] = {
+        "reviewer_id": reviewer_id,
+        "reviewed_at": timestamp.isoformat(),
+        "note": note,
+        "signature": "0" * 64,
+    }
+    record = TeacherDatasetRecord.model_validate(draft)
+    signature = hmac.new(reviewer_token.encode("utf-8"), _review_message(record), hashlib.sha256).hexdigest()
+    signed = record.model_dump(mode="json")
+    assert signed["review"] is not None
+    signed["review"]["signature"] = signature
+    return signed
+
+
+def _verify_review_signature(record: TeacherDatasetRecord, tokens: Mapping[str, str]) -> bool:
+    if record.review is None:
+        return False
+    token = tokens.get(record.review.reviewer_id)
+    if token is None:
+        return False
+    expected = hmac.new(token.encode("utf-8"), _review_message(record), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, record.review.signature)
+
+
+def validate_teacher_dataset_jsonl(
+    content: str,
+    reviewer_tokens: Mapping[str, str] | None = None,
+) -> TeacherDatasetReport:
+    """Validate structure, provenance, signed reviews and leakage-safe splits.
+
+    A signature proves use of a configured reviewer secret, not that an
+    interpretation is objectively correct. A person must still inspect it.
     """
+    tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
     if not isinstance(content, str):
         raise ValueError("dataset_content_must_be_text")
     try:
@@ -140,6 +242,8 @@ def validate_teacher_dataset_jsonl(content: str) -> TeacherDatasetReport:
         except (TypeError, ValueError) as exc:
             raise ValueError(f"line_{line_number}_invalid_record") from exc
 
+        if record.review is not None and not _verify_review_signature(record, tokens):
+            raise ValueError(f"line_{line_number}_invalid_review_signature")
         if record.example_id in seen_example_ids:
             raise ValueError(f"line_{line_number}_duplicate_example_id")
         if record.source_sha256 in seen_source_hashes:

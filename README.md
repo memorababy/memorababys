@@ -4,7 +4,7 @@
 
 ## Current status
 
-Milestones 1–7 are in `main`: the storage and retrieval foundation, two-phase redaction, bounded runtime, synthetic pipeline benchmark, and provider-neutral extraction interface with a DeepSeek adapter seam. This security-hardening update adds authenticated redaction operators and atomic multi-entry ledger replay. The system remains synthetic-only; it has no compact, trained MEMORA model or semantic embedding model yet.
+Milestones 1–8 are in `main`: the storage/retrieval foundation, authenticated two-person redaction, atomic redaction-ledger replay, runtime limits, synthetic benchmark, provider-neutral extractor interface, and a synthetic teacher-proposal dataset with strict validation. The current branch adds signed reviewer attestations and an interactive curation workflow. The system remains synthetic-only; it has no compact, trained MEMORA model or semantic embedding model yet.
 
 ## Requirements
 
@@ -91,5 +91,10 @@ Send the relevant token in the HTTP `Authorization: Bearer <token>` header. With
 The local CLI also prompts for the operator token without echoing it. It derives the same trusted identity from the configured token map; operator names cannot be supplied as command-line arguments. Protect shell access, database files, backups and the host. The API bearer-token gate does not authenticate ordinary ingest, extraction, retrieval or episode-read routes, and local system administrators can access configured secrets; do not expose this development service to an untrusted network.
 
 The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not memory text, evidence quotes or names. Its hash chain detects accidental corruption but is not a digital signature; keep the ledger in separately protected storage and backups. Replay validates the complete ledger's structure and hash chain, then applies all entries in one SQLite transaction: if any entry fails, the full replay is rolled back.
+
+
+## Teacher dataset curation
+
+The starter corpus is at `training/seed/proposed.jsonl`. All ten records are synthetic and remain proposals. Use `memora teacher-data-review` to display each proposed extraction and explicitly accept, reject or skip it. Accepted/rejected decisions are signed with a private reviewer credential from `MEMORA_DATASET_REVIEWER_TOKENS`; validation checks that signature against the exact annotation. Only signed accepted records in the train split are eligible for training. See [training/README.md](training/README.md) for the review and validation process.
 
 **Important:** this repository still accepts synthetic data only. Entity redaction follows explicit `same_as` edges and recorded mention/name/identifier/claim/attribution references; it cannot discover mentions that an extractor never recorded. Do not use real personal data until the redaction workflow, coverage assumptions, backup-retention policy, API authentication and restore/replay process have been separately reviewed.

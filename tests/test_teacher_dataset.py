@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from memora.teacher_dataset import validate_teacher_dataset_jsonl
+from memora.teacher_dataset import sign_teacher_dataset_record, validate_teacher_dataset_jsonl
 
 
 def _record(
@@ -60,12 +60,6 @@ def _record(
             }],
         },
     }
-    if status in {"accepted", "rejected"}:
-        record["review"] = {
-            "reviewer_id": "human-reviewer-1",
-            "reviewed_at": "2026-12-14T12:00:00Z",
-            "note": "Checked against the synthetic source.",
-        }
     return record
 
 
@@ -84,12 +78,19 @@ def test_teacher_dataset_validates_unicode_offsets_and_keeps_proposals_out_of_tr
     assert report.evaluation_eligible == 0
 
 
-def test_only_human_accepted_train_records_are_training_eligible():
-    accepted = _record(
-        '🧠 Ada said, "I like pears."',
-        status="accepted",
+def test_only_cryptographically_signed_human_accepted_train_records_are_training_eligible():
+    token = "review-secret-" + "r" * 40
+    proposal = _record('🧠 Ada said, "I like pears."')
+    accepted = sign_teacher_dataset_record(
+        proposal,
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="accepted",
     )
-    report = validate_teacher_dataset_jsonl(_jsonl(accepted))
+    report = validate_teacher_dataset_jsonl(
+        _jsonl(accepted),
+        {"human-reviewer-1": token},
+    )
     assert report.accepted == 1
     assert report.training_eligible == 1
 
@@ -195,3 +196,67 @@ def test_seed_annotations_preserve_hedging_hypotheticals_and_ambiguity():
 
     kai_evidence = by_id["seed-009"]["extraction"]["claims"][0]["evidence"][0]
     assert kai_evidence["time_notes"] == {"expression": "On Monday", "resolved": False}
+
+
+def test_unsigned_or_unknown_reviewer_metadata_never_unlocks_training():
+    proposal = _record('🧠 Ada said, "I like pears."')
+    forged = dict(proposal)
+    forged["annotation_status"] = "accepted"
+    forged["review"] = {
+        "reviewer_id": "human-reviewer-1",
+        "reviewed_at": "2026-12-14T12:00:00Z",
+        "note": "I approve",
+        "signature": "0" * 64,
+    }
+    with pytest.raises(ValueError, match="invalid_review_signature"):
+        validate_teacher_dataset_jsonl(_jsonl(forged))
+
+    token = "review-secret-" + "r" * 40
+    signed = sign_teacher_dataset_record(
+        proposal,
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="accepted",
+    )
+    with pytest.raises(ValueError, match="invalid_review_signature"):
+        validate_teacher_dataset_jsonl(_jsonl(signed), {"different-reviewer": token})
+
+
+def test_review_signature_is_bound_to_the_exact_annotation():
+    token = "review-secret-" + "r" * 40
+    proposal = _record('🧠 Ada said, "I like pears."')
+    signed = sign_teacher_dataset_record(
+        proposal,
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="accepted",
+    )
+    signed["extraction"]["claims"][0]["object_value"] = "owns a house"
+    with pytest.raises(ValueError, match="invalid_review_signature"):
+        validate_teacher_dataset_jsonl(_jsonl(signed), {"human-reviewer-1": token})
+
+
+def test_rejected_signed_examples_are_never_training_eligible():
+    token = "review-secret-" + "r" * 40
+    rejected = sign_teacher_dataset_record(
+        _record('🧠 Ada said, "I like pears."'),
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="rejected",
+    )
+    report = validate_teacher_dataset_jsonl(
+        _jsonl(rejected),
+        {"human-reviewer-1": token},
+    )
+    assert report.rejected == 1
+    assert report.training_eligible == 0
+
+
+def test_reviewer_credentials_must_be_long_and_unique():
+    from memora.teacher_dataset import validate_reviewer_tokens
+
+    with pytest.raises(ValueError, match="at_least_32"):
+        validate_reviewer_tokens({"reviewer": "short"})
+    shared = "shared-secret-" + "x" * 40
+    with pytest.raises(ValueError, match="unique"):
+        validate_reviewer_tokens({"reviewer-a": shared, "reviewer-b": shared})
