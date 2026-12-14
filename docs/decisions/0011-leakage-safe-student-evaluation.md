@@ -1,6 +1,6 @@
 # 0011 — Leakage-safe student evaluation
 
-**Status:** Implemented on `milestone-14-student-evaluation-harness`; pending merge.
+**Status:** Implemented on `main` (PR #19); evidence-level scoring refined in PR #22.
 
 ## Context
 
