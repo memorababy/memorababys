@@ -15,6 +15,7 @@ from memora.redaction import (
     export_redaction_ledger,
     plan_redaction,
     replay_redaction_ledger,
+    write_redaction_ledger,
 )
 from memora.retrieve import retrieve_text
 from memora.storage.db import connect
@@ -482,3 +483,28 @@ def test_ledger_replay_rolls_back_earlier_entries_when_a_later_entry_conflicts(d
     ).fetchone()[0] == "planned"
     assert check_database(replay_connection).ok
     replay_connection.close()
+
+
+
+def test_write_redaction_ledger_refuses_to_overwrite_existing_file(database, tmp_path):
+    output_path = tmp_path / "redactions.jsonl"
+    original = "preserve existing ledger exactly"
+    output_path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(RedactionError, match="already exists"):
+        write_redaction_ledger(database, Settings(), output_path)
+
+    assert output_path.read_text(encoding="utf-8") == original
+
+
+def test_write_redaction_ledger_publishes_new_file(database, tmp_path):
+    episode_id = _episode(database, "Synthetic ledger publication test.")
+    plan = _plan_episode(database, episode_id)
+    execute_redaction(database, Settings(), plan.redaction_id, plan.plan_sha256, "approver")
+    output_path = tmp_path / "nested" / "redactions.jsonl"
+
+    count = write_redaction_ledger(database, Settings(), output_path)
+
+    assert count == 1
+    assert output_path.read_text(encoding="utf-8") == export_redaction_ledger(database, Settings())
+    assert not list(output_path.parent.glob("*.tmp"))

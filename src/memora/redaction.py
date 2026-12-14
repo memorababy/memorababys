@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -841,7 +843,29 @@ def write_redaction_ledger(
     if resolved_destination in protected_paths:
         raise RedactionError("ledger output must not overwrite the SQLite database or its WAL files")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.write(text)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        # A same-directory hard link publishes atomically and fails if the
+        # destination exists, including if another process creates it now.
+        os.link(temporary_path, path)
+        temporary_path.unlink()
+    except FileExistsError as exc:
+        raise RedactionError("ledger output already exists; refusing to overwrite it") from exc
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
     return len(text.splitlines())
 
 

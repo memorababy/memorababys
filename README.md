@@ -95,9 +95,18 @@ The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not m
 
 ## Teacher dataset curation
 
-The starter corpus is at `training/seed/proposed.jsonl`. All ten records are synthetic and remain proposals. Use `memora teacher-data-review` to display each proposed extraction and explicitly accept, reject or skip it. Accepted/rejected decisions are signed with a private reviewer credential from `MEMORA_DATASET_REVIEWER_TOKENS`; validation checks that signature against the exact annotation. Only signed accepted records in the train split are eligible for training. See [training/README.md](training/README.md) for the review and validation process.
+The canonical synthetic corpus is `training/seed/proposed.jsonl`: 50 fictional proposals split into 30 train, 10 validation and 10 test examples. Every record remains pending review; there are currently zero approved labels and no trained student model.
 
-Use `memora teacher-data-export --input reviewed.jsonl --output train.jsonl --split train` to create model-ready JSONL. The exporter verifies signatures and emits only accepted examples from the explicitly selected split; it refuses an empty split. Keep validation/test separate and reserve test for final evaluation.
+Configure `MEMORA_DATASET_REVIEWER_TOKENS` locally with a private JSON mapping of reviewer IDs to unique 32–512-character secrets. Never commit or share those secrets. Review each partition into a new output file (existing outputs are never overwritten):
+
+```bash
+memora teacher-data-review --input training/seed/proposed.jsonl --output artifacts/review-validation.jsonl --split validation
+memora teacher-data-review --input artifacts/review-validation.jsonl --output artifacts/review-train.jsonl --split train
+memora teacher-data-review --input artifacts/review-train.jsonl --output artifacts/review-test.jsonl --split test
+memora teacher-data-validate --input artifacts/review-test.jsonl
+```
+
+Each review decision is signed against the exact annotation. A signature proves possession of the configured secret, not objective correctness; the reviewer must compare the extraction with its source. Export only signed accepted records, one split at a time. Keep validation for model selection and test untouched until final evaluation. See [training/README.md](training/README.md) for the complete procedure and evaluator contract.
 
 
 **Important:** this repository still accepts synthetic data only. Entity redaction follows explicit `same_as` edges and recorded mention/name/identifier/claim/attribution references; it cannot discover mentions that an extractor never recorded. Do not use real personal data until the redaction workflow, coverage assumptions, backup-retention policy, API authentication and restore/replay process have been separately reviewed.
