@@ -101,3 +101,10 @@ AFTER DELETE ON entity_names
 BEGIN
   DELETE FROM entity_names_fts WHERE rowid = OLD.rowid;
 END;
+
+
+CREATE TRIGGER redactions_two_person_approval
+BEFORE UPDATE OF status, approved_by ON redactions
+WHEN OLD.status = 'planned' AND NEW.status = 'executing'
+  AND NEW.approved_by = OLD.requested_by
+BEGIN SELECT RAISE(ABORT, 'redaction approver must differ from requester'); END;

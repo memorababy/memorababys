@@ -139,7 +139,11 @@ def test_source_sensitive_fields_can_only_be_cleared_under_approved_redaction(da
     database.execute(
         "INSERT INTO redaction_items(redaction_id, table_name, row_id) VALUES ('red_src', 'sources', 'src_test')"
     )
-    database.execute("UPDATE redactions SET status='executing', approved_by='test-approver', approved_at='2026-01-02T00:00:30Z' WHERE id='red_src'")
+    database.execute(
+        """UPDATE redactions
+           SET status='executing', approved_by='test-approver', approved_at='2026-01-02T00:00:30Z'
+           WHERE id='red_src'"""
+    )
     database.execute(
         """UPDATE sources SET name=NULL, external_ref=NULL, metadata_json='{}',
            reliability='unknown', redaction_id='red_src' WHERE id='src_test'"""
@@ -184,7 +188,11 @@ def test_origin_decision_cannot_be_added_after_origin_redaction(database):
     database.execute(
         "INSERT INTO redaction_items(redaction_id, table_name, row_id) VALUES ('red_ori', 'origins', 'ori_test')"
     )
-    database.execute("UPDATE redactions SET status='executing', approved_by='test-approver', approved_at='2026-01-02T00:00:30Z' WHERE id='red_ori'")
+    database.execute(
+        """UPDATE redactions
+           SET status='executing', approved_by='test-approver', approved_at='2026-01-02T00:00:30Z'
+           WHERE id='red_ori'"""
+    )
     database.execute("UPDATE origins SET external_ref=NULL, redaction_id='red_ori' WHERE id='ori_test'")
     with pytest.raises(sqlite3.IntegrityError, match="redacted origin"):
         database.execute(

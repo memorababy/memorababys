@@ -6,7 +6,7 @@
 
 - A plan is created in one immediate transaction, without mutating source data.
 - The plan records the namespace, target, reason, target identity component (when applicable), and every row that execution will delete or scrub.
-- Its SHA-256 digest is calculated over a canonical, sorted manifest. A caller must present that exact digest and an approving operator ID.
+- Its SHA-256 digest is calculated over a canonical, sorted manifest. A caller must present that exact digest and an approving operator ID distinct from the requester. SQLite enforces the separation-of-duties rule as well as the Python API.
 - Execution re-computes the dependency manifest while holding a write lock. If any row or linked identity changed after planning, execution fails closed and requires a new plan.
 - Operator IDs are constrained opaque identifiers. API responses and errors never include submitted source text.
 
@@ -24,7 +24,7 @@
 
 - The SQLite transaction deletes dependent rows in FK-safe order, removes FTS rows, scrubs episode content/hash/metadata/timestamps/idempotency key, and tombstones source/origin fields where relevant.
 - A database-wide integrity check must pass before the transaction commits. Any error rolls back the complete operation.
-- A JSONL ledger contains opaque target IDs, reason codes, timestamps and hashes only—never source text, evidence quotes, names or metadata.
+- A JSONL ledger contains opaque target IDs, reason codes, timestamps and hashes only—never source text, evidence quotes, names or metadata. Replay validates timestamp ordering, target IDs, hashes and distinct requester/approver digests before applying any entry.
 - Entries form a SHA-256 hash chain. The chain detects accidental corruption and partial edits; it is not a digital signature or proof against an attacker able to rewrite and re-hash the entire file. Protect and back up the ledger separately.
 - Replay validates the complete file before applying any entries, is resumable/idempotent, and skips targets already absent from an older backup.
 

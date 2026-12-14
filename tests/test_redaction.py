@@ -262,6 +262,9 @@ def test_entity_redaction_follows_same_as_but_not_different_from(database):
     ).fetchone()[0] == 0
     assert database.execute("SELECT COUNT(*) FROM entities WHERE id = ?", (ids["Other"],)).fetchone()[0] == 1
     assert database.execute("SELECT COUNT(*) FROM entity_links").fetchone()[0] == 0
+    assert database.execute(
+        "SELECT COUNT(*) FROM entity_names_fts WHERE entity_names_fts MATCH 'Linus'"
+    ).fetchone()[0] == 0
     assert check_database(database).ok
 
 
@@ -335,3 +338,92 @@ def test_corrupted_ledger_is_rejected_before_any_replay_changes(database, tmp_pa
         replay_redaction_ledger(replay_connection, Settings(database_path=backup_path), corrupted, "operator")
     assert fetch_episode(replay_connection, Settings(database_path=backup_path), episode_id).text == text
     replay_connection.close()
+
+
+
+def test_requester_cannot_approve_their_own_redaction(database):
+    episode_id = _episode(database, "A synthetic two-person approval test.")
+    plan = plan_redaction(
+        database, Settings(), "episode", episode_id, "subject_request", "same_operator"
+    )
+    with pytest.raises(RedactionError, match="different operator"):
+        execute_redaction(
+            database, Settings(), plan.redaction_id, plan.plan_sha256, "same_operator"
+        )
+    assert fetch_episode(database, Settings(), episode_id).text == "A synthetic two-person approval test."
+    assert database.execute(
+        "SELECT status FROM redactions WHERE id = ?", (plan.redaction_id,)
+    ).fetchone()[0] == "planned"
+
+
+def test_orphan_source_and_origin_can_be_redacted_without_episodes(database):
+    database.execute(
+        """INSERT INTO sources
+           (id, namespace, kind, external_ref, name, reliability, metadata_json, created_at)
+           VALUES ('src_orphan', 'default', 'test', 'orphan-source', 'Synthetic orphan source',
+                   'high', '{}', '2026-01-01T00:00:00Z')"""
+    )
+    database.execute(
+        """INSERT INTO origins (id, namespace, external_ref, created_at)
+           VALUES ('ori_orphan', 'default', 'orphan-origin', '2026-01-01T00:00:00Z')"""
+    )
+    database.execute(
+        """INSERT INTO origin_decisions
+           (id, origin_id, independence, decided_by, basis, created_at)
+           VALUES ('ode_orphan', 'ori_orphan', 'unconfirmed', 'test',
+                   'caller_assertion', '2026-01-01T00:00:00Z')"""
+    )
+
+    source_plan = plan_redaction(
+        database, Settings(), "source", "src_orphan", "subject_request", "requester"
+    )
+    assert source_plan.item_counts == {"sources": 1}
+    execute_redaction(
+        database, Settings(), source_plan.redaction_id, source_plan.plan_sha256, "approver"
+    )
+
+    origin_plan = plan_redaction(
+        database, Settings(), "origin", "ori_orphan", "subject_request", "requester"
+    )
+    assert origin_plan.item_counts == {"origin_decisions": 1, "origins": 1}
+    execute_redaction(
+        database, Settings(), origin_plan.redaction_id, origin_plan.plan_sha256, "approver"
+    )
+
+    assert database.execute(
+        "SELECT redaction_id FROM sources WHERE id = 'src_orphan'"
+    ).fetchone()[0] == source_plan.redaction_id
+    assert database.execute(
+        "SELECT redaction_id FROM origins WHERE id = 'ori_orphan'"
+    ).fetchone()[0] == origin_plan.redaction_id
+    assert check_database(database).ok
+
+
+def test_entity_redaction_scrubs_all_evidence_episodes_for_claim(database):
+    first_text = "Linus likes cake, note one."
+    second_text = "Linus likes cake, note two."
+    first_episode = _episode(database, first_text)
+    second_episode = _episode(database, second_text)
+    store_extraction(
+        database, Settings(), first_episode, _person_payload(first_text, identifier="linus-shared")
+    )
+    store_extraction(
+        database, Settings(), second_episode, _person_payload(second_text, identifier="linus-shared")
+    )
+    assert database.execute("SELECT COUNT(*) FROM claim_evidence").fetchone()[0] == 2
+    entity_id = database.execute("SELECT id FROM entities").fetchone()[0]
+
+    plan = plan_redaction(
+        database, Settings(), "entity", entity_id, "subject_request", "requester"
+    )
+    assert plan.item_counts["episodes"] == 2
+    execute_redaction(
+        database, Settings(), plan.redaction_id, plan.plan_sha256, "approver"
+    )
+
+    assert fetch_episode(database, Settings(), first_episode) is None
+    assert fetch_episode(database, Settings(), second_episode) is None
+    assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM claim_evidence").fetchone()[0] == 0
+    assert database.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 0
+    assert check_database(database).ok

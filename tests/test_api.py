@@ -159,6 +159,12 @@ def test_api_redaction_requires_a_plan_and_approval(tmp_path):
         assert wrong.status_code == 409
         assert client.get(f"/v1/episodes/{episode_id}").status_code == 200
 
+        self_approved = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
+            "expected_plan_sha256": plan["plan_sha256"],
+            "approved_by": "test-operator",
+        })
+        assert self_approved.status_code == 409
+
         executed = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
             "expected_plan_sha256": plan["plan_sha256"],
             "approved_by": "test-approver",

@@ -13,8 +13,9 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal, cast
 
 from memora.clock import Clock, utc_timestamp
 from memora.config import Settings
@@ -229,8 +230,6 @@ def _collect_scope(
     else:
         raise RedactionError("unsupported redaction target")
 
-    if not episodes:
-        return {}
     if len(episodes) > _PLAN_LIMIT_EPISODES:
         raise RedactionError("redaction affects too many episodes for one reviewed plan")
 
@@ -332,11 +331,14 @@ def _collect_scope(
             (*claim_params, *claim_params),
         ))
     if evidence_ids:
-        candidates.update(_select_ids(
-            connection,
-            f"SELECT entity_id FROM evidence_attributions WHERE evidence_id IN ({evidence_placeholders}) AND entity_id IS NOT NULL",
-            evidence_params,
-        ))
+        candidates.update(
+            _select_ids(
+                connection,
+                f"""SELECT entity_id FROM evidence_attributions
+                    WHERE evidence_id IN ({evidence_placeholders}) AND entity_id IS NOT NULL""",
+                evidence_params,
+            )
+        )
 
     entity_link_ids: set[str] = set()
     if entity_ids:
@@ -385,7 +387,18 @@ def _collect_scope(
                 AND id NOT IN ({_in_clause(entity_link_ids)[0] or "''"}) LIMIT 1""",
             (candidate, candidate, *_in_clause(entity_link_ids)[1]),
         ).fetchone()
-        if not any((name_exists, identifier_exists, mention_exists, speaker_exists, claim_exists, attribution_exists, link_exists)):
+        has_surviving_reference = any(
+            (
+                name_exists,
+                identifier_exists,
+                mention_exists,
+                speaker_exists,
+                claim_exists,
+                attribution_exists,
+                link_exists,
+            )
+        )
+        if not has_surviving_reference:
             entities_to_delete.add(candidate)
         elif run_ids and connection.execute(
             f"SELECT 1 FROM entities WHERE id = ? AND created_run_id IN ({run_placeholders})",
@@ -423,11 +436,27 @@ def _collect_scope(
 
     items: dict[str, set[str]] = {
         "episodes": episodes,
-        "segments": _select_ids(connection, f"SELECT id FROM segments WHERE episode_id IN ({episode_placeholders})", episode_params),
+        "segments": _select_ids(
+            connection,
+            f"SELECT id FROM segments WHERE episode_id IN ({episode_placeholders})",
+            episode_params,
+        ),
         "extraction_runs": run_ids,
-        "mentions": _select_ids(connection, f"SELECT id FROM mentions WHERE episode_id IN ({episode_placeholders})", episode_params),
-        "entity_names": _select_ids(connection, f"SELECT id FROM entity_names WHERE episode_id IN ({episode_placeholders})", episode_params),
-        "entity_identifiers": _select_ids(connection, f"SELECT id FROM entity_identifiers WHERE episode_id IN ({episode_placeholders})", episode_params),
+        "mentions": _select_ids(
+            connection,
+            f"SELECT id FROM mentions WHERE episode_id IN ({episode_placeholders})",
+            episode_params,
+        ),
+        "entity_names": _select_ids(
+            connection,
+            f"SELECT id FROM entity_names WHERE episode_id IN ({episode_placeholders})",
+            episode_params,
+        ),
+        "entity_identifiers": _select_ids(
+            connection,
+            f"SELECT id FROM entity_identifiers WHERE episode_id IN ({episode_placeholders})",
+            episode_params,
+        ),
         "claim_evidence": evidence_ids,
         "claims": claims_to_delete,
         "claim_links": claim_link_ids,
@@ -566,6 +595,8 @@ def execute_redaction(
             raise RedactionError("redaction plan was not found")
         if str(redaction["status"]) != "planned":
             raise RedactionError("redaction plan is not awaiting approval")
+        if approved_by == str(redaction["requested_by"]):
+            raise RedactionError("approval must come from a different operator than the requester")
         if str(redaction["plan_sha256"]) != expected_plan_sha256:
             raise RedactionPlanStale("approval hash does not match the stored plan")
 
@@ -587,7 +618,8 @@ def execute_redaction(
             "UPDATE redactions SET status = 'executing', approved_by = ?, approved_at = ? WHERE id = ?",
             (approved_by, now, redaction_id),
         )
-        get_ids = lambda table: tuple(sorted(stored_items.get(table, set())))
+        def get_ids(table: str) -> tuple[str, ...]:
+            return tuple(sorted(stored_items.get(table, set())))
         deleted: dict[str, int] = {}
         updated: dict[str, int] = {}
 
@@ -778,6 +810,15 @@ def write_redaction_ledger(
     """Write a privacy-minimized JSONL ledger and return the number of entries."""
     text = export_redaction_ledger(connection, settings)
     path = Path(destination)
+    resolved_destination = path.expanduser().resolve()
+    database_path = settings.database_path.expanduser().resolve()
+    protected_paths = {
+        database_path,
+        Path(f"{database_path}-wal").resolve(),
+        Path(f"{database_path}-shm").resolve(),
+    }
+    if resolved_destination in protected_paths:
+        raise RedactionError("ledger output must not overwrite the SQLite database or its WAL files")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return len(text.splitlines())
@@ -818,7 +859,12 @@ def replay_redaction_ledger(
             raise RedactionError("ledger contains invalid JSON") from exc
         if not isinstance(entry, dict) or set(entry) != required:
             raise RedactionError("ledger entry has an unexpected shape")
-        if entry["version"] != 1 or entry["sequence"] != sequence:
+        if (
+            type(entry["version"]) is not int
+            or type(entry["sequence"]) is not int
+            or entry["version"] != 1
+            or entry["sequence"] != sequence
+        ):
             raise RedactionError("ledger version or sequence is invalid")
         if entry["previous_sha256"] != previous:
             raise RedactionError("ledger hash chain is broken")
@@ -826,6 +872,11 @@ def replay_redaction_ledger(
         digest = hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()
         if digest != entry["entry_sha256"]:
             raise RedactionError("ledger entry hash does not match its content")
+        if (
+            not isinstance(entry["redaction_id"], str)
+            or not _OPERATOR_RE.fullmatch(entry["redaction_id"])
+        ):
+            raise RedactionError("ledger redaction ID is invalid")
         if entry["redaction_id"] in seen_ids:
             raise RedactionError("ledger contains a duplicate redaction ID")
         if entry["namespace_sha256"] != hashlib.sha256(settings.namespace.encode("utf-8")).hexdigest():
@@ -834,16 +885,51 @@ def replay_redaction_ledger(
             raise RedactionError("ledger contains an unsupported target kind")
         if entry["reason_code"] not in {"subject_request", "entered_in_error", "legal", "retention"}:
             raise RedactionError("ledger contains an unsupported reason code")
-        if not isinstance(entry["target_ids"], list) or not entry["target_ids"]:
+        if (
+            not isinstance(entry["target_id"], str)
+            or not _OPERATOR_RE.fullmatch(entry["target_id"])
+            or not isinstance(entry["target_ids"], list)
+            or not entry["target_ids"]
+        ):
             raise RedactionError("ledger target identity list is invalid")
-        if any(not isinstance(item, str) or not item or len(item) > 128 for item in entry["target_ids"]):
+        if len(entry["target_ids"]) > _IDENTITY_LIMIT:
+            raise RedactionError("ledger target identity list exceeds the supported limit")
+        if any(
+            not isinstance(item, str) or not _OPERATOR_RE.fullmatch(item)
+            for item in entry["target_ids"]
+        ):
             raise RedactionError("ledger target identity list is invalid")
-        if len(set(entry["target_ids"])) != len(entry["target_ids"]):
-            raise RedactionError("ledger target identity list contains duplicates")
-        if str(entry["target_id"]) not in entry["target_ids"]:
+        if entry["target_ids"] != sorted(set(entry["target_ids"])):
+            raise RedactionError("ledger target identity list must be unique and sorted")
+        if entry["target_id"] not in entry["target_ids"]:
             raise RedactionError("ledger target identity list omits its primary target")
-        if not re.fullmatch(r"[0-9a-f]{64}", str(entry["plan_sha256"])):
-            raise RedactionError("ledger plan hash is malformed")
+        if entry["target_kind"] != "entity" and entry["target_ids"] != [entry["target_id"]]:
+            raise RedactionError("non-entity ledger entries must have exactly one target ID")
+        hash_fields = (
+            "namespace_sha256", "requested_by_sha256", "approved_by_sha256",
+            "plan_sha256", "previous_sha256", "entry_sha256",
+        )
+        if any(
+            not isinstance(entry[field], str) or not re.fullmatch(r"[0-9a-f]{64}", entry[field])
+            for field in hash_fields
+        ):
+            raise RedactionError("ledger contains a malformed hash")
+        if entry["requested_by_sha256"] == entry["approved_by_sha256"]:
+            raise RedactionError("ledger does not contain two distinct operators")
+        timestamps: list[datetime] = []
+        for field in ("created_at", "approved_at", "completed_at"):
+            value = entry[field]
+            if not isinstance(value, str):
+                raise RedactionError("ledger timestamp is invalid")
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise RedactionError("ledger timestamp is invalid") from exc
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise RedactionError("ledger timestamp must include a timezone")
+            timestamps.append(parsed.astimezone(UTC))
+        if timestamps != sorted(timestamps):
+            raise RedactionError("ledger timestamps are out of order")
         seen_ids.add(str(entry["redaction_id"]))
         records.append(entry)
         previous = digest
@@ -904,14 +990,24 @@ def replay_redaction_ledger(
             continue
 
         plan = plan_redaction(
-            connection, settings, kind, target_id, cast(ReasonCode, str(entry["reason_code"])),
-            f"ledger:{replayed_by}", clock=clock, redaction_id=redaction_id,
+            connection,
+            settings,
+            kind,
+            target_id,
+            cast(ReasonCode, str(entry["reason_code"])),
+            f"ledger-request:{str(entry['requested_by_sha256'])[:32]}",
+            clock=clock,
+            redaction_id=redaction_id,
             forced_target_ids=target_ids,
             replay_of_entry_sha256=str(entry["entry_sha256"]),
         )
         execute_redaction(
-            connection, settings, plan.redaction_id, plan.plan_sha256,
-            f"ledger:{replayed_by}", clock=clock,
+            connection,
+            settings,
+            plan.redaction_id,
+            plan.plan_sha256,
+            f"ledger-replay:{replayed_by}",
+            clock=clock,
         )
         replayed += 1
         replay_ids.append(redaction_id)
