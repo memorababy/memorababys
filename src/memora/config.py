@@ -104,11 +104,11 @@ class Settings:
                 raise ValueError("redaction operator IDs and tokens must be strings")
             token_pairs.append((operator, token))
 
-        raw_api_tokens = os.getenv("MEMORA_API_ACCESS_TOKENS", "[]")
+        raw_api_tokens = os.getenv("MEMORA_API_ACCESS_TOKENS", "{}")
         try:
             parsed_api_tokens = json.loads(raw_api_tokens)
         except json.JSONDecodeError as exc:
-            raise ValueError("MEMORA_API_ACCESS_TOKENS must be a JSON array") from exc
+            raise ValueError("MEMORA_API_ACCESS_TOKENS must be a JSON object") from exc
         if not isinstance(parsed_api_tokens, dict) or any(
             not isinstance(client_id, str) or not isinstance(token, str)
             for client_id, token in parsed_api_tokens.items()
