@@ -366,7 +366,7 @@ def test_dataset_rejects_nonstandard_json_constants():
 
 def test_dataset_rejects_oversized_jsonl_lines():
     with pytest.raises(ValueError, match="line_1_exceeds_5_mib_limit"):
-        validate_teacher_dataset_jsonl(" " * (5 * 1024 * 1024 + 1))
+        validate_teacher_dataset_jsonl("x" * (5 * 1024 * 1024 + 1))
 
 
 def test_dataset_rejects_excessive_line_count():
