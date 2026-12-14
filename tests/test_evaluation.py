@@ -24,7 +24,7 @@ class GoldenEchoProvider:
         match = next(example for example in examples if example.text == text)
         expected = match.expected.model_dump(mode="json")
         payload = {"entities": expected["entities"], "claims": expected["claims"]}
-        if self.corrupt_first_evidence and payload["claims"]:
+        if self.corrupt_first_evidence and self.calls == 0 and payload["claims"]:
             payload["claims"][0]["evidence"][0]["quote"] = "incorrect evidence"
         self.calls += 1
         return ProviderOutput("golden.echo", "fixture-v1", payload)
