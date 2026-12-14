@@ -4,15 +4,18 @@
 
 ## Current status
 
-This repository is implementing **Milestone 1: Foundation** only. It currently provides:
+The **Milestone 1 foundation** has been merged into `main`.
 
-- Python package skeleton and configuration.
-- Time-sortable IDs and UTC clock helpers.
-- SQLite startup checks, numbered migrations and database integrity checks.
-- The initial schema, including synthetic-only protection, append-only origin decisions and guarded source redaction.
-- Automated tests and a process-RAM baseline script.
+The first part of **Milestone 2: Store text** is being developed on a separate branch. It adds:
 
-It does **not** yet implement the INGEST/RETRIEVE services, HTTP API, text extraction, semantic search, or neural models. Those arrive in later milestones after this foundation is reviewed.
+- A deterministic text-ingest library function.
+- Exact, contiguous text segments with character offsets.
+- SHA-256 content and idempotency-key hashes.
+- A queued extraction-run record (no extraction model is included yet).
+- Initial HTTP routes for ingesting and reading back synthetic episodes.
+- Tests for transaction safety, idempotency, namespace isolation and exact text preservation.
+
+This does **not** yet understand arbitrary text, extract facts or relationships, perform relevance-ranked retrieval, generate embeddings, or use a neural model.
 
 ## Requirements
 
@@ -29,7 +32,7 @@ Activate the environment, then install the project:
 
 ```bash
 # Windows PowerShell
-.venv\Scripts\Activate.ps1
+.venv\\Scripts\\Activate.ps1
 
 # macOS / Linux
 source .venv/bin/activate
@@ -43,23 +46,24 @@ Initialize a local database (it creates `data/memora.sqlite3`):
 memora init-db
 ```
 
-Run the integrity checker:
+Run the integrity checker and tests:
 
 ```bash
 memora check
-```
-
-Run the tests:
-
-```bash
 pytest
 ```
 
-Measure the current foundation process memory:
+Start the local HTTP API:
 
 ```bash
-python benchmarks/bench_memory.py
+uvicorn memora.api.app:app --reload
 ```
+
+The initial routes are:
+
+- `GET /health` — database integrity status.
+- `POST /v1/ingest` — store one synthetic text episode.
+- `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
 
 ## Safety during development
 
@@ -70,4 +74,4 @@ python benchmarks/bench_memory.py
 
 ## Architecture
 
-See [the architecture baseline](docs/architecture.md). The original text is intended to be preserved as an episode; extracted claims retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
+See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
