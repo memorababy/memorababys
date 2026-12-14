@@ -320,7 +320,7 @@ def main() -> int:
             return 0
 
         if args.command == "backup-prune":
-            retention_days = args.retention_days or settings.backup_retention_days
+            retention_days = settings.backup_retention_days if args.retention_days is None else args.retention_days
             report = prune_backups(args.directory, retention_days=retention_days)
             print(json.dumps(asdict(report), indent=2))
             return 0
