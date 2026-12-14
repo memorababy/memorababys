@@ -1,5 +1,4 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
-from __future__ import annotations
 
 import sqlite3
 from collections.abc import AsyncIterator, Generator
