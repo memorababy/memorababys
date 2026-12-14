@@ -20,6 +20,21 @@ from memora.claims import ClaimInput, ExtractionPayload
 _HEX_SHA256 = r"^[0-9a-f]{64}$"
 _ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
 _MAX_DATASET_BYTES = 64 * 1024 * 1024
+_MAX_DATASET_LINES = 10_000
+_MAX_DATASET_LINE_BYTES = 5 * 1024 * 1024
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_json_object_key")
+        result[key] = value
+    return result
+
+
+def _reject_nonstandard_json_constant(value: str) -> None:
+    raise ValueError(f"nonstandard_json_constant:{value}")
 
 
 class DatasetInput(BaseModel):
@@ -206,6 +221,53 @@ def _verify_review_signature(record: TeacherDatasetRecord, tokens: Mapping[str, 
     return hmac.compare_digest(expected, record.review.signature)
 
 
+def export_accepted_teacher_data_jsonl(
+    content: str,
+    *,
+    split: Literal["train", "validation", "test"],
+    reviewer_tokens: Mapping[str, str] | None = None,
+) -> str:
+    """Export only signed accepted records for one explicit dataset split.
+
+    Output is provider/model neutral: each line contains the exact source text
+    and structured extraction target, with non-training identifiers for audit.
+    """
+    if split not in {"train", "validation", "test"}:
+        raise ValueError("invalid_dataset_split")
+    tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
+    validate_teacher_dataset_jsonl(content, tokens)
+
+    exported: list[str] = []
+    for line in content.splitlines():
+        if not line.strip():
+            continue
+        raw: Any = json.loads(line)
+        record = TeacherDatasetRecord.model_validate(raw)
+        if record.split != split or record.annotation_status != "accepted":
+            continue
+        row = {
+            "schema_version": 1,
+            "example_id": record.example_id,
+            "group_id": record.group_id,
+            "split": record.split,
+            "input_text": record.source_text,
+            "target": record.extraction.model_dump(mode="json"),
+        }
+        exported.append(
+            json.dumps(
+                row,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        )
+
+    if not exported:
+        raise ValueError(f"no_signed_accepted_examples_in_{split}_split")
+    return "\n".join(exported) + "\n"
+
+
 def validate_teacher_dataset_jsonl(
     content: str,
     reviewer_tokens: Mapping[str, str] | None = None,
@@ -225,17 +287,27 @@ def validate_teacher_dataset_jsonl(
     if len(encoded) > _MAX_DATASET_BYTES:
         raise ValueError("dataset_exceeds_64_mib_limit")
 
+    lines = content.splitlines()
+    if len(lines) > _MAX_DATASET_LINES:
+        raise ValueError("dataset_exceeds_10000_lines")
+
     records: list[TeacherDatasetRecord] = []
     seen_example_ids: set[str] = set()
     seen_source_hashes: set[str] = set()
     group_splits: dict[str, str] = {}
 
-    for line_number, line in enumerate(content.splitlines(), start=1):
+    for line_number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
+        if len(line.encode("utf-8")) > _MAX_DATASET_LINE_BYTES:
+            raise ValueError(f"line_{line_number}_exceeds_5_mib_limit")
         try:
-            raw: Any = json.loads(line)
-        except json.JSONDecodeError as exc:
+            raw: Any = json.loads(
+                line,
+                object_pairs_hook=_reject_duplicate_json_keys,
+                parse_constant=_reject_nonstandard_json_constant,
+            )
+        except (json.JSONDecodeError, ValueError) as exc:
             raise ValueError(f"line_{line_number}_invalid_json") from exc
         try:
             record = TeacherDatasetRecord.model_validate(raw)

@@ -51,3 +51,17 @@ The validator checks JSONL structure, source hashes, synthetic-only marking, exa
 Only signed, accepted records in the train split are training eligible. Signed, accepted validation/test records are evaluation-only. Proposed or rejected records are never eligible. A review signature proves possession of a configured secret, not that an annotation is objectively true or that the reviewer carefully inspected it. The person using the review command must compare the extraction with the original source and check speaker attribution, polarity, hedging, time, entity identity and omissions.
 
 Never add private conversation logs, personal memory databases, API keys, reviewer secrets, bearer tokens or real personal data to this public repository. Keep private corpora and credentials outside GitHub. The current ten examples remain proposals; no MEMORA model has been trained from them.
+
+
+## Export model-ready examples
+
+After review signatures have been verified, export one split at a time:
+
+```bash
+memora teacher-data-export --input training/seed/reviewed.jsonl --output training/exports/train.jsonl --split train
+memora teacher-data-export --input training/seed/reviewed.jsonl --output training/exports/validation.jsonl --split validation
+```
+
+Use `--split test` only for final evaluation. The exporter validates all review signatures and evidence first, then includes only signed `accepted` records in the requested split. It excludes proposed and rejected records and refuses to create an empty export. Each output row has `input_text` and a structured `target`; it deliberately omits reviewer credentials and signatures. The format is model/provider neutral and does not assume a specific neural architecture.
+
+The current starter corpus has no accepted annotations, so all three export commands will refuse to create a training/evaluation file until a reviewer has approved at least one example in that split. That is intentional; do not bypass the gate by manually changing the status field.

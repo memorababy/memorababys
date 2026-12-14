@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from memora.teacher_dataset import sign_teacher_dataset_record, validate_teacher_dataset_jsonl
+from memora.teacher_dataset import (
+    export_accepted_teacher_data_jsonl,
+    sign_teacher_dataset_record,
+    validate_teacher_dataset_jsonl,
+)
 
 
 def _record(
@@ -260,3 +264,111 @@ def test_reviewer_credentials_must_be_long_and_unique():
     shared = "shared-secret-" + "x" * 40
     with pytest.raises(ValueError, match="unique"):
         validate_reviewer_tokens({"reviewer-a": shared, "reviewer-b": shared})
+
+
+def test_training_export_includes_only_signed_accepted_records_for_requested_split():
+    token = "review-secret-" + "r" * 40
+    tokens = {"human-reviewer-1": token}
+
+    train_record = sign_teacher_dataset_record(
+        _record('🧠 Ada said, "I like pears."'),
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="accepted",
+    )
+    validation_proposal = _record(
+        '🧠 Ada said, "I like pears." Extra validation context.',
+        example_id="validation-accepted",
+        group_id="validation-story",
+        split="validation",
+    )
+    validation_record = sign_teacher_dataset_record(
+        validation_proposal,
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="accepted",
+    )
+    rejected_record = sign_teacher_dataset_record(
+        _record(
+            '🧠 Ada said, "I like pears." Rejected alternative.',
+            example_id="rejected-train",
+            group_id="rejected-story",
+        ),
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="rejected",
+    )
+    proposal_record = _record(
+        '🧠 Ada said, "I like pears." Still a proposal.',
+        example_id="proposal-train",
+        group_id="proposal-story",
+    )
+    source = _jsonl(train_record, validation_record, rejected_record, proposal_record)
+
+    train_export = export_accepted_teacher_data_jsonl(
+        source,
+        split="train",
+        reviewer_tokens=tokens,
+    )
+    train_rows = [json.loads(line) for line in train_export.splitlines()]
+    assert len(train_rows) == 1
+    assert train_rows[0]["example_id"] == "example-1"
+    assert train_rows[0]["split"] == "train"
+    assert train_rows[0]["input_text"] == '🧠 Ada said, "I like pears."'
+    assert train_rows[0]["target"]["claims"][0]["object_value"] == "likes pears"
+    assert "review" not in train_rows[0]
+    assert "signature" not in train_export
+
+    validation_export = export_accepted_teacher_data_jsonl(
+        source,
+        split="validation",
+        reviewer_tokens=tokens,
+    )
+    validation_rows = [json.loads(line) for line in validation_export.splitlines()]
+    assert [row["example_id"] for row in validation_rows] == ["validation-accepted"]
+
+
+def test_training_export_refuses_empty_or_invalid_splits():
+    token = "review-secret-" + "r" * 40
+    signed_train = sign_teacher_dataset_record(
+        _record('🧠 Ada said, "I like pears."'),
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="accepted",
+    )
+    source = _jsonl(signed_train)
+    with pytest.raises(ValueError, match="no_signed_accepted_examples_in_test"):
+        export_accepted_teacher_data_jsonl(
+            source,
+            split="test",
+            reviewer_tokens={"human-reviewer-1": token},
+        )
+    with pytest.raises(ValueError, match="invalid_dataset_split"):
+        export_accepted_teacher_data_jsonl(
+            source,
+            split="development",  # type: ignore[arg-type]
+            reviewer_tokens={"human-reviewer-1": token},
+        )
+
+
+
+def test_dataset_rejects_duplicate_json_object_keys():
+    with pytest.raises(ValueError, match="line_1_invalid_json"):
+        validate_teacher_dataset_jsonl('{"schema_version":1,"schema_version":1}')
+
+
+def test_dataset_rejects_nonstandard_json_constants():
+    record = _record('🧠 Ada said, "I like pears."')
+    encoded = json.dumps(record, ensure_ascii=False).replace('"likes pears"', "NaN")
+    with pytest.raises(ValueError, match="line_1_invalid_json"):
+        validate_teacher_dataset_jsonl(encoded)
+
+
+def test_dataset_rejects_oversized_jsonl_lines():
+    with pytest.raises(ValueError, match="line_1_exceeds_5_mib_limit"):
+        validate_teacher_dataset_jsonl("x" * (5 * 1024 * 1024 + 1))
+
+
+def test_dataset_rejects_excessive_line_count():
+    with pytest.raises(ValueError, match="dataset_exceeds_10000_lines"):
+        validate_teacher_dataset_jsonl("\n".join([" "] * 10_001))
