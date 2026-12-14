@@ -8,10 +8,10 @@ import json
 import os
 import re
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
-from collections.abc import Mapping
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -175,6 +175,8 @@ def sign_teacher_dataset_record(
     reviewed_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Create a signed decision bound to the exact source, split and annotation."""
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reviewer_id):
+        raise ValueError("invalid_reviewer_id")
     if len(reviewer_token) < 32:
         raise ValueError("reviewer_token_must_contain_at_least_32_characters")
     timestamp = reviewed_at or datetime.now(UTC)
@@ -213,7 +215,7 @@ def validate_teacher_dataset_jsonl(
     A signature proves use of a configured reviewer secret, not that an
     interpretation is objectively correct. A person must still inspect it.
     """
-    tokens = validate_reviewer_tokens(reviewer_tokens or {})
+    tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
     if not isinstance(content, str):
         raise ValueError("dataset_content_must_be_text")
     try:
