@@ -14,7 +14,7 @@ A future MEMORA student must be measured against reviewed labels, not against te
 4. Missing predictions count as empty extractions. This makes abstention measurable without treating missing output as a successful prediction on claim-bearing examples.
 5. Report micro-precision/recall/F1 for entity mention spans, claim cores and exact evidence spans. Separately report accuracy for polarity, temporal values, assertion mode, hedging and attribution chains.
 6. Entity references are aligned across models using the first mention span as the identity anchor; all mention spans are scored independently. This avoids letting a missing secondary mention automatically turn an otherwise correct claim into a false negative.
-7. Use validation metrics for model selection. The test split is reserved for final reporting and must not influence prompt, threshold or weight tuning.
+7. Evidence mode, hedging and attribution are scored against the exact matching source span, not merely against the surrounding claim. Use validation metrics for model selection. The test split is reserved for final reporting and must not influence prompt, threshold or weight tuning.
 
 ## Limits
 

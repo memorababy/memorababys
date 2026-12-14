@@ -271,3 +271,72 @@ def test_claim_scoring_uses_first_mention_anchor_while_mention_recall_is_separat
     assert report.entity_mentions.recall == 0.5
     assert report.claims.f1 == 1.0
     assert report.attribution_chain.accuracy == 1.0
+
+
+
+def test_evidence_attributes_are_matched_to_their_exact_source_spans():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    source = 'Ada said, "I like pears." Later, Ada believes she likes pears.'
+    gold["source_text"] = source
+    gold["source_sha256"] = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    second_start = source.index("Ada believes she likes pears")
+    gold["extraction"]["entities"][0]["mentions"].append({
+        "start_char": second_start,
+        "end_char": second_start + 3,
+        "confidence": 1.0,
+    })
+    first_evidence = gold["extraction"]["claims"][0]["evidence"][0]
+    second_quote = "Ada believes she likes pears"
+    second_evidence = {
+        "start_char": second_start,
+        "end_char": second_start + len(second_quote),
+        "quote": second_quote,
+        "mode": "believed",
+        "hedged": True,
+        "extraction_confidence": 0.9,
+        "attributions": [
+            {"entity_ref": None, "act": "said"},
+            {"entity_ref": "ada", "act": "believes"},
+        ],
+    }
+    gold["extraction"]["claims"][0]["evidence"] = [first_evidence, second_evidence]
+    gold = sign_teacher_dataset_record(
+        gold,
+        reviewer_id="reviewer-one",
+        reviewer_token=token,
+        decision="accepted",
+    )
+
+    prediction = _prediction()
+    predicted_claim = prediction["extraction"]["claims"][0]
+    predicted_claim["evidence"][0].update({
+        "mode": "believed",
+        "hedged": True,
+        "attributions": [
+            {"entity_ref": None, "act": "said"},
+            {"entity_ref": "student_person_1", "act": "believes"},
+        ],
+    })
+    predicted_claim["evidence"].append({
+        "start_char": second_start,
+        "end_char": second_start + len(second_quote),
+        "quote": second_quote,
+        "mode": "stated",
+        "hedged": False,
+        "extraction_confidence": 0.9,
+        "attributions": [{"entity_ref": "student_person_1", "act": "said"}],
+    })
+
+    report = evaluate_teacher_predictions(
+        _jsonl(gold),
+        _jsonl(prediction),
+        split="test",
+        reviewer_tokens={"reviewer-one": token},
+    )
+
+    assert report.claims.f1 == 1.0
+    assert report.evidence_spans.f1 == 1.0
+    assert report.assertion_mode.accuracy == 0.0
+    assert report.hedging.accuracy == 0.0
+    assert report.attribution_chain.accuracy == 0.0

@@ -126,7 +126,6 @@ def _normalized_extraction(
     Counter[tuple[Any, ...]],
     Counter[tuple[Any, ...]],
     Counter[tuple[Any, ...]],
-    Counter[tuple[Any, ...]],
 ]:
     entities = {entity.ref: _entity_identity(entity) for entity in payload.entities}
     mentions: Counter[tuple[Any, ...]] = Counter()
@@ -141,7 +140,6 @@ def _normalized_extraction(
     assertion_mode: Counter[tuple[Any, ...]] = Counter()
     hedging: Counter[tuple[Any, ...]] = Counter()
     attribution_chain: Counter[tuple[Any, ...]] = Counter()
-    evidence_counts_by_claim: Counter[tuple[Any, ...]] = Counter()
 
     for raw_claim in payload.claims:
         claim = ClaimInput.model_validate(raw_claim)
@@ -169,15 +167,15 @@ def _normalized_extraction(
         temporal[(core, temporal_value)] += 1
 
         for evidence in claim.evidence:
-            evidence_counts_by_claim[core] += 1
-            evidence_spans[(core, evidence.start_char, evidence.end_char, evidence.quote)] += 1
-            assertion_mode[(core, evidence.mode)] += 1
-            hedging[(core, evidence.hedged)] += 1
+            evidence_key = (core, evidence.start_char, evidence.end_char, evidence.quote)
+            evidence_spans[evidence_key] += 1
+            assertion_mode[(evidence_key, evidence.mode)] += 1
+            hedging[(evidence_key, evidence.hedged)] += 1
             attribution = tuple(
                 (entities[item.entity_ref] if item.entity_ref is not None else None, item.act)
                 for item in evidence.attributions
             )
-            attribution_chain[(core, attribution)] += 1
+            attribution_chain[(evidence_key, attribution)] += 1
 
     return (
         mentions,
@@ -188,7 +186,6 @@ def _normalized_extraction(
         assertion_mode,
         hedging,
         attribution_chain,
-        evidence_counts_by_claim,
     )
 
 
@@ -289,8 +286,6 @@ def evaluate_teacher_predictions(
     predicted_hedging: Counter[Any] = Counter()
     gold_attributions: Counter[Any] = Counter()
     predicted_attributions: Counter[Any] = Counter()
-    gold_evidence_by_claim: Counter[Any] = Counter()
-    predicted_evidence_by_claim: Counter[Any] = Counter()
 
     empty_payload = ExtractionPayload.model_validate({
         "extractor_name": "student.evaluation",
@@ -305,7 +300,7 @@ def evaluate_teacher_predictions(
         for target, values in zip(
             (
                 gold_mentions, gold_claims, gold_evidence, gold_polarity, gold_temporal,
-                gold_modes, gold_hedging, gold_attributions, gold_evidence_by_claim,
+                gold_modes, gold_hedging, gold_attributions,
             ),
             gold_values,
             strict=True,
@@ -315,7 +310,6 @@ def evaluate_teacher_predictions(
             (
                 predicted_mentions, predicted_claims, predicted_evidence, predicted_polarity,
                 predicted_temporal, predicted_modes, predicted_hedging, predicted_attributions,
-                predicted_evidence_by_claim,
             ),
             predicted_values,
             strict=True,
@@ -323,7 +317,7 @@ def evaluate_teacher_predictions(
             target.update(values)
 
     matched_claims = _matched_instances(gold_claims, predicted_claims)
-    matched_evidence = _matched_instances(gold_evidence_by_claim, predicted_evidence_by_claim)
+    matched_evidence = _matched_instances(gold_evidence, predicted_evidence)
     return EvaluationReport(
         split=split,
         examples=len(gold_records),
