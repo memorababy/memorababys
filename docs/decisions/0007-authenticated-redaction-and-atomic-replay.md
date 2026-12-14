@@ -1,6 +1,6 @@
 # 0007 — Authenticated redaction operators and atomic ledger replay
 
-**Status:** Implemented on `milestone-6-security-hardening-current`; awaiting full CI and review.
+**Status:** Merged into `main` on 2026-12-14 as PR #11.
 
 ## Context
 
