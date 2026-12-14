@@ -12,7 +12,6 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote
 
 from memora.config import Settings
 from memora.storage.db import connect
@@ -45,7 +44,10 @@ class BackupPruneReport:
 
 
 def _prepare_parent(path: Path) -> Path:
-    parent = path.expanduser().parent.resolve()
+    expanded = path.expanduser()
+    if expanded.parent.is_symlink():
+        raise BackupError("backup_output_parent_must_not_be_a_symlink")
+    parent = expanded.parent.resolve()
     missing: list[Path] = []
     current = parent
     while not current.exists():
@@ -61,6 +63,8 @@ def _prepare_parent(path: Path) -> Path:
                 raise BackupError("backup_output_parent_is_not_a_directory") from exc
     if not parent.is_dir():
         raise BackupError("backup_output_parent_is_not_a_directory")
+    if os.name != "nt" and stat.S_IMODE(parent.stat().st_mode) & 0o077:
+        raise BackupError("backup_output_directory_permissions_are_too_open")
     return parent
 
 
@@ -87,6 +91,14 @@ def _readonly_connection(path: Path) -> sqlite3.Connection:
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA query_only = ON")
     return connection
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _validate_connection(connection: sqlite3.Connection) -> IntegrityReport:
@@ -136,7 +148,7 @@ def _publish_snapshot(source: sqlite3.Connection, destination: Path) -> BackupRe
             # Some platforms/filesystems do not support directory fsync.
             pass
 
-        digest = hashlib.sha256(output_path.read_bytes()).hexdigest()
+        digest = _file_sha256(output_path)
         return BackupReport(
             path=str(output_path),
             size_bytes=output_path.stat().st_size,
@@ -172,17 +184,19 @@ def create_backup(
 def verify_backup(backup_path: str | Path) -> BackupReport:
     """Verify SQLite and MEMORA invariants without modifying the backup."""
     path = _validate_backup_file(Path(backup_path))
-    connection = _readonly_connection(path)
+    connection: sqlite3.Connection | None = None
     try:
+        connection = _readonly_connection(path)
         integrity = _validate_connection(connection)
     except sqlite3.DatabaseError as exc:
         raise BackupError("backup_is_not_a_valid_MEMORA_database") from exc
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
     return BackupReport(
         path=str(path),
         size_bytes=path.stat().st_size,
-        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        sha256=_file_sha256(path),
         integrity=integrity,
     )
 
