@@ -7,6 +7,13 @@ on:
     types:
       - opened
       - ready_for_review
+      - edited
+  pull_request_target:
+    branches:
+      - main
+    types:
+      - opened
+      - edited
 
 permissions:
   contents: write
