@@ -9,7 +9,7 @@ API_TOKEN = "memora-test-api-token-" + "x" * 32
 
 
 def _settings(**kwargs):
-    return Settings(api_access_tokens=(API_TOKEN,), **kwargs)
+    return Settings(api_access_tokens=(("test-client", API_TOKEN),), **kwargs)
 
 
 def test_api_ingest_then_fetch_round_trip(tmp_path):
@@ -375,3 +375,28 @@ def test_unauthenticated_requests_are_rejected_before_opening_database(tmp_path,
     with TestClient(create_app(settings)) as client:
         response = client.post("/v1/ingest", json={"text": "Must not reach storage."})
         assert response.status_code == 401
+
+
+def test_api_uses_authenticated_client_identity_for_ingest_provenance(tmp_path):
+    settings = _settings(database_path=tmp_path / "caller.sqlite3", namespace="caller-test")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post("/v1/ingest", json={"text": "Synthetic provenance test."})
+        assert response.status_code == 201
+        from memora.storage.db import connect
+
+        with connect(settings.database_path, settings) as connection:
+            row = connection.execute(
+                "SELECT caller_id FROM episodes WHERE id = ?",
+                (response.json()["episode_id"],),
+            ).fetchone()
+        assert row["caller_id"] == "test-client"
+
+
+def test_api_rejects_caller_identity_spoofing_in_ingest_payload(tmp_path):
+    settings = _settings(database_path=tmp_path / "caller-spoof.sqlite3", namespace="caller-spoof")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/ingest",
+            json={"text": "Synthetic provenance test.", "caller_id": "forged-client"},
+        )
+        assert response.status_code == 422
