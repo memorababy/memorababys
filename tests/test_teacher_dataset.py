@@ -489,6 +489,9 @@ def test_teacher_batch_three_covers_relations_time_and_abstention_cases():
     assert historical["valid_to_precision"] == "year"
 
     assert len(by_id["seed-036"]["extraction"]["claims"]) == 2
+    nora = by_id["seed-041"]["extraction"]["claims"][0]
+    assert nora["predicate_id"] == "has_attribute"
+    assert nora["object_value"] == "does not intend to join the committee"
 
     minutes_report = by_id["seed-039"]["extraction"]["claims"][0]["evidence"][0]
     assert minutes_report["mode"] == "reported"
@@ -500,6 +503,7 @@ def test_teacher_batch_three_covers_relations_time_and_abstention_cases():
     yuki = by_id["seed-046"]["extraction"]["claims"][0]["evidence"][0]
     assert yuki["mode"] == "believed"
     assert yuki["hedged"] is True
+    assert by_id["seed-046"]["extraction"]["claims"][0]["predicate_id"] == "has_attribute"
 
     hypothetical = by_id["seed-047"]["extraction"]["claims"][0]["evidence"][0]
     assert hypothetical["mode"] == "hypothetical"
