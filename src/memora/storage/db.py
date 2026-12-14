@@ -46,8 +46,8 @@ def _create_private_parents(parent: Path) -> None:
     for directory in reversed(missing):
         try:
             directory.mkdir(mode=_PRIVATE_DIRECTORY_MODE)
-        except FileExistsError:
-            if not directory.is_dir():
+        except FileExistsError as exc:
+            if directory.is_symlink() or not directory.is_dir():
                 raise DatabaseCapabilityError("database parent path is not a directory") from exc
 
 
