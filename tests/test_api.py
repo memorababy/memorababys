@@ -74,7 +74,7 @@ def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
     text = 'Linus said: "I eat cakes."'
     start = text.index("I eat cakes")
     payload = {
-        "extractor_name": "deepseek-teacher",
+        "extractor_name": "teacher-model",
         "extractor_version": "sample-0",
         "entities": [{
             "ref": "linus",
@@ -110,7 +110,6 @@ def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
         assert replay.json()["extraction_run_id"] == first.json()["extraction_run_id"]
 
 
-
 def test_api_retrieve_returns_episode_context(tmp_path):
     settings = Settings(database_path=tmp_path / "retrieve.sqlite3", namespace="api-retrieve")
     with TestClient(create_app(settings)) as client:
@@ -136,39 +135,94 @@ def test_api_retrieve_returns_episode_context(tmp_path):
         assert invalid.status_code == 422
 
 
-def test_api_redaction_requires_a_plan_and_approval(tmp_path):
-    settings = Settings(database_path=tmp_path / "redaction.sqlite3", namespace="api-redaction")
+def test_api_redaction_is_disabled_without_configured_operator_credentials(tmp_path):
+    settings = Settings(database_path=tmp_path / "redaction-disabled.sqlite3", namespace="api-redaction")
+    with TestClient(create_app(settings)) as client:
+        plan = client.post(
+            "/v1/redactions",
+            json={"target_kind": "episode", "target_id": "ep_missing", "reason_code": "subject_request"},
+        )
+        execute = client.post(
+            "/v1/redactions/red_missing/execute",
+            json={"expected_plan_sha256": "0" * 64},
+        )
+        assert plan.status_code == 503
+        assert plan.json()["detail"] == {"code": "redaction_api_disabled"}
+        assert execute.status_code == 503
+        assert execute.json()["detail"] == {"code": "redaction_api_disabled"}
+
+
+def test_api_redaction_requires_distinct_authenticated_operators(tmp_path):
+    requester_token = "r" * 40
+    approver_token = "a" * 40
+    settings = Settings(
+        database_path=tmp_path / "redaction.sqlite3",
+        namespace="api-redaction",
+        redaction_operator_tokens=(("requester", requester_token), ("approver", approver_token)),
+    )
+    requester_headers = {"Authorization": f"Bearer {requester_token}"}
+    approver_headers = {"Authorization": f"Bearer {approver_token}"}
+
     with TestClient(create_app(settings)) as client:
         stored = client.post("/v1/ingest", json={"text": "Synthetic API memory about Linus."})
         episode_id = stored.json()["episode_id"]
-        planned = client.post("/v1/redactions", json={
-            "target_kind": "episode",
-            "target_id": episode_id,
-            "reason_code": "subject_request",
-            "requested_by": "test-operator",
-        })
+
+        unauthenticated = client.post(
+            "/v1/redactions",
+            json={"target_kind": "episode", "target_id": episode_id, "reason_code": "subject_request"},
+        )
+        invalid_credential = client.post(
+            "/v1/redactions",
+            json={"target_kind": "episode", "target_id": episode_id, "reason_code": "subject_request"},
+            headers={"Authorization": "Bearer " + "x" * 40},
+        )
+        assert unauthenticated.status_code == 401
+        assert invalid_credential.status_code == 401
+
+        spoofed_identity = client.post(
+            "/v1/redactions",
+            json={
+                "target_kind": "episode",
+                "target_id": episode_id,
+                "reason_code": "subject_request",
+                "requested_by": "approver",
+            },
+            headers=requester_headers,
+        )
+        assert spoofed_identity.status_code == 422
+
+        planned = client.post(
+            "/v1/redactions",
+            json={"target_kind": "episode", "target_id": episode_id, "reason_code": "subject_request"},
+            headers=requester_headers,
+        )
         assert planned.status_code == 200
         plan = planned.json()
         assert plan["status"] == "planned"
         assert plan["total_items"] > 0
+        assert plan["requested_by"] == "requester"
 
-        wrong = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
-            "expected_plan_sha256": "0" * 64,
-            "approved_by": "test-approver",
-        })
-        assert wrong.status_code == 409
+        wrong_digest = client.post(
+            f"/v1/redactions/{plan['redaction_id']}/execute",
+            json={"expected_plan_sha256": "0" * 64},
+            headers=approver_headers,
+        )
+        assert wrong_digest.status_code == 409
         assert client.get(f"/v1/episodes/{episode_id}").status_code == 200
 
-        self_approved = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
-            "expected_plan_sha256": plan["plan_sha256"],
-            "approved_by": "test-operator",
-        })
+        self_approved = client.post(
+            f"/v1/redactions/{plan['redaction_id']}/execute",
+            json={"expected_plan_sha256": plan["plan_sha256"]},
+            headers=requester_headers,
+        )
         assert self_approved.status_code == 409
+        assert client.get(f"/v1/episodes/{episode_id}").status_code == 200
 
-        executed = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
-            "expected_plan_sha256": plan["plan_sha256"],
-            "approved_by": "test-approver",
-        })
+        executed = client.post(
+            f"/v1/redactions/{plan['redaction_id']}/execute",
+            json={"expected_plan_sha256": plan["plan_sha256"]},
+            headers=approver_headers,
+        )
         assert executed.status_code == 200
         assert executed.json()["status"] == "completed"
         assert client.get(f"/v1/episodes/{episode_id}").status_code == 404
