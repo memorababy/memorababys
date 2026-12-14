@@ -291,11 +291,14 @@ def test_api_access_tokens_require_unique_long_secrets():
     with pytest.raises(ValueError, match="between 32 and 512"):
         Settings(api_access_tokens=("short",)).validate()
     with pytest.raises(ValueError, match="unique"):
-        Settings(api_access_tokens=("a" * 40, "a" * 40)).validate()
-    Settings(api_access_tokens=("a" * 40, "b" * 40)).validate()
+        Settings(api_access_tokens=(("client-a", "a" * 40), ("client-b", "a" * 40))).validate()
+    Settings(api_access_tokens=(("client-a", "a" * 40), ("client-b", "b" * 40))).validate()
 
 
 def test_settings_load_api_access_tokens_from_environment(monkeypatch):
-    monkeypatch.setenv("MEMORA_API_ACCESS_TOKENS", '["' + "a" * 40 + '","' + "b" * 40 + '"]')
+    monkeypatch.setenv(
+        "MEMORA_API_ACCESS_TOKENS",
+        '{"client-a":"' + "a" * 40 + '","client-b":"' + "b" * 40 + '"}',
+    )
     settings = Settings.from_env()
-    assert settings.api_access_tokens == ("a" * 40, "b" * 40)
+    assert settings.api_access_tokens == (("client-a", "a" * 40), ("client-b", "b" * 40))
