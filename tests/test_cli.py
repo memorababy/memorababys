@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 from memora.cli import main
 
@@ -294,3 +295,29 @@ def test_cli_review_refuses_to_overwrite_existing_output(tmp_path, monkeypatch, 
     assert error["code"] == "dataset_review_failed"
     assert error["detail"] == "review_output_already_exists"
     assert output_path.read_text(encoding="utf-8") == original_output
+
+
+
+def test_cli_student_evaluation_refuses_unreviewed_seed_labels(tmp_path, monkeypatch, capsys):
+    dataset_path = Path(__file__).parents[1] / "training" / "seed" / "proposed.jsonl"
+    predictions_path = tmp_path / "predictions.jsonl"
+    predictions_path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", "{}")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-evaluate",
+            "--dataset",
+            str(dataset_path),
+            "--predictions",
+            str(predictions_path),
+            "--split",
+            "test",
+        ],
+    )
+
+    assert main() == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "teacher_evaluation_failed"
+    assert error["detail"] == "no_signed_accepted_examples_in_test_split"
