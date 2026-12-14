@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 from dataclasses import asdict
+from typing import Literal
 from pathlib import Path
 
 from memora.config import Settings
@@ -129,7 +130,7 @@ def main() -> int:
                     decision = input("Accept [a], reject [r], or skip [s]? ").strip().lower()
                 if decision == "s":
                     continue
-                status = "accepted" if decision == "a" else "rejected"
+                status: Literal["accepted", "rejected"] = "accepted" if decision == "a" else "rejected"
                 signed = sign_teacher_dataset_record(
                     record,
                     reviewer_id=reviewer_id,
@@ -161,7 +162,7 @@ def main() -> int:
             os.replace(temporary_path, args.output)
             print(json.dumps({"reviewed_this_session": reviewed, **asdict(report)}, indent=2))
             return 0
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, EOFError) as exc:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
             print(
