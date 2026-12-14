@@ -206,6 +206,53 @@ def _verify_review_signature(record: TeacherDatasetRecord, tokens: Mapping[str, 
     return hmac.compare_digest(expected, record.review.signature)
 
 
+def export_accepted_teacher_data_jsonl(
+    content: str,
+    *,
+    split: Literal["train", "validation", "test"],
+    reviewer_tokens: Mapping[str, str] | None = None,
+) -> str:
+    """Export only signed accepted records for one explicit dataset split.
+
+    Output is provider/model neutral: each line contains the exact source text
+    and structured extraction target, with non-training identifiers for audit.
+    """
+    if split not in {"train", "validation", "test"}:
+        raise ValueError("invalid_dataset_split")
+    tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
+    validate_teacher_dataset_jsonl(content, tokens)
+
+    exported: list[str] = []
+    for line_number, line in enumerate(content.splitlines(), start=1):
+        if not line.strip():
+            continue
+        raw: Any = json.loads(line)
+        record = TeacherDatasetRecord.model_validate(raw)
+        if record.split != split or record.annotation_status != "accepted":
+            continue
+        row = {
+            "schema_version": 1,
+            "example_id": record.example_id,
+            "group_id": record.group_id,
+            "split": record.split,
+            "input_text": record.source_text,
+            "target": record.extraction.model_dump(mode="json"),
+        }
+        exported.append(
+            json.dumps(
+                row,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        )
+
+    if not exported:
+        raise ValueError(f"no_signed_accepted_examples_in_{split}_split")
+    return "\\n".join(exported) + "\\n"
+
+
 def validate_teacher_dataset_jsonl(
     content: str,
     reviewer_tokens: Mapping[str, str] | None = None,
