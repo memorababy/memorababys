@@ -307,6 +307,7 @@ def evaluate_teacher_predictions(
                 gold_modes, gold_hedging, gold_attributions, gold_evidence_by_claim,
             ),
             gold_values,
+            strict=True,
         ):
             target.update(values)
         for target, values in zip(
@@ -316,6 +317,7 @@ def evaluate_teacher_predictions(
                 predicted_evidence_by_claim,
             ),
             predicted_values,
+            strict=True,
         ):
             target.update(values)
 
