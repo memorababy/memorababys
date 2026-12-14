@@ -4,7 +4,6 @@ import json
 
 import pytest
 
-from memora.claims import store_extraction
 from memora.config import Settings
 from memora.extractors import (
     ExtractionProviderError,
