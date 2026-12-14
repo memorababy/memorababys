@@ -113,7 +113,7 @@ def test_cli_validates_teacher_dataset_without_initializing_a_database(tmp_path,
         },
     }
     dataset_path = tmp_path / "proposed.jsonl"
-    dataset_path.write_text(json.dumps(record) + "\\n", encoding="utf-8")
+    dataset_path.write_text(json.dumps(record) + chr(10), encoding="utf-8")
 
     monkeypatch.setattr(
         "sys.argv",
