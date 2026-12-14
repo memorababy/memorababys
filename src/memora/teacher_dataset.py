@@ -76,7 +76,7 @@ class TeacherDatasetRecord(DatasetInput):
         if not needs_review and self.review is not None:
             raise ValueError("proposed annotations must not include review metadata")
 
-        _validate_extraction(self.source_text, self.extraction)
+        validate_extraction_payload(self.source_text, self.extraction)
         return self
 
 
@@ -94,7 +94,8 @@ class TeacherDatasetReport:
     unique_groups: int
 
 
-def _validate_extraction(source_text: str, extraction: ExtractionPayload) -> None:
+def validate_extraction_payload(source_text: str, extraction: ExtractionPayload) -> None:
+    """Validate extraction references and exact source evidence for a payload."""
     entity_refs = {entity.ref for entity in extraction.entities}
 
     for entity in extraction.entities:

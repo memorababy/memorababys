@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from memora.config import Settings
+from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
     RedactionError,
     execute_redaction,
@@ -50,6 +51,14 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--input", type=Path, required=True)
     export.add_argument("--output", type=Path, required=True)
     export.add_argument("--split", choices=("train", "validation", "test"), required=True)
+
+    evaluate = subparsers.add_parser(
+        "teacher-data-evaluate",
+        help="evaluate student predictions against signed accepted validation/test labels",
+    )
+    evaluate.add_argument("--dataset", type=Path, required=True)
+    evaluate.add_argument("--predictions", type=Path, required=True)
+    evaluate.add_argument("--split", choices=("validation", "test"), required=True)
 
     plan = subparsers.add_parser("redaction-plan", help="create a non-destructive redaction plan")
     plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
@@ -144,6 +153,23 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
+
+    if args.command == "teacher-data-evaluate":
+        try:
+            evaluation_report = evaluate_teacher_predictions(
+                args.dataset.read_text(encoding="utf-8"),
+                args.predictions.read_text(encoding="utf-8"),
+                split=args.split,
+                reviewer_tokens=reviewer_tokens_from_env(),
+            )
+        except (ValueError, OSError) as exc:
+            print(
+                json.dumps({"status": "error", "code": "teacher_evaluation_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+        print(json.dumps(asdict(evaluation_report), indent=2))
+        return 0
 
     if args.command == "teacher-data-review":
         temporary_path: Path | None = None
