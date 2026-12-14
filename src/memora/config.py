@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +24,9 @@ class Settings:
     max_text_chars: int = 100_000
     backup_retention_days: int = 30
     synthetic_only: bool = True
+    # Each tuple is (trusted operator ID, long bearer token). Secrets are read
+    # from the environment and are never stored in SQLite or the public repo.
+    redaction_operator_tokens: tuple[tuple[str, str], ...] = ()
 
     def validate(self) -> None:
         if self.busy_timeout_ms < 0:
@@ -37,10 +42,38 @@ class Settings:
         if not self.namespace.strip():
             raise ValueError("namespace must not be blank")
 
+        if self.redaction_operator_tokens and len(self.redaction_operator_tokens) < 2:
+            raise ValueError("redaction API requires at least two distinct operator credentials")
+        seen_operators: set[str] = set()
+        seen_tokens: set[str] = set()
+        for operator, token in self.redaction_operator_tokens:
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", operator):
+                raise ValueError("redaction operator IDs must be opaque 1-128 character identifiers")
+            if len(token) < 32:
+                raise ValueError("redaction operator tokens must contain at least 32 characters")
+            if operator in seen_operators or token in seen_tokens:
+                raise ValueError("redaction operator IDs and tokens must be unique")
+            seen_operators.add(operator)
+            seen_tokens.add(token)
+
     @classmethod
     def from_env(cls) -> Settings:
         """Build settings from environment variables without external packages."""
         db_value = os.getenv("MEMORA_DATABASE", "data/memora.sqlite3")
+        raw_tokens = os.getenv("MEMORA_REDACTION_OPERATOR_TOKENS", "{}")
+        try:
+            parsed_tokens = json.loads(raw_tokens)
+        except json.JSONDecodeError as exc:
+            raise ValueError("MEMORA_REDACTION_OPERATOR_TOKENS must be a JSON object") from exc
+        if not isinstance(parsed_tokens, dict):
+            raise ValueError("MEMORA_REDACTION_OPERATOR_TOKENS must be a JSON object")
+
+        token_pairs: list[tuple[str, str]] = []
+        for operator, token in parsed_tokens.items():
+            if not isinstance(operator, str) or not isinstance(token, str):
+                raise ValueError("redaction operator IDs and tokens must be strings")
+            token_pairs.append((operator, token))
+
         settings = cls(
             database_path=Path(db_value).expanduser(),
             namespace=os.getenv("MEMORA_NAMESPACE", "default"),
@@ -52,6 +85,7 @@ class Settings:
             # The v0 database also enforces this rule in SQLite. This setting is
             # descriptive; it is intentionally not a switch to accept real data.
             synthetic_only=True,
+            redaction_operator_tokens=tuple(sorted(token_pairs)),
         )
         settings.validate()
         return settings
