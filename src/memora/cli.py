@@ -23,6 +23,7 @@ from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
 from memora.teacher_dataset import (
+    export_accepted_teacher_data_jsonl,
     reviewer_id_for_token,
     reviewer_tokens_from_env,
     sign_teacher_dataset_record,
@@ -44,6 +45,11 @@ def build_parser() -> argparse.ArgumentParser:
     review = subparsers.add_parser("teacher-data-review", help="interactively approve or reject teacher-proposed labels")
     review.add_argument("--input", type=Path, required=True)
     review.add_argument("--output", type=Path, required=True)
+
+    export = subparsers.add_parser("teacher-data-export", help="export only signed accepted records for one split")
+    export.add_argument("--input", type=Path, required=True)
+    export.add_argument("--output", type=Path, required=True)
+    export.add_argument("--split", choices=("train", "validation", "test"), required=True)
 
     plan = subparsers.add_parser("redaction-plan", help="create a non-destructive redaction plan")
     plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
@@ -96,6 +102,48 @@ def main() -> int:
         print(json.dumps(asdict(dataset_report), indent=2))
         return 0
 
+
+
+    if args.command == "teacher-data-export":
+        temporary_path: Path | None = None
+        try:
+            if args.input.resolve() == args.output.resolve():
+                raise ValueError("export_output_must_not_overwrite_input")
+            tokens = reviewer_tokens_from_env()
+            output_content = export_accepted_teacher_data_jsonl(
+                args.input.read_text(encoding="utf-8"),
+                split=args.split,
+                reviewer_tokens=tokens,
+            )
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.output.parent,
+                prefix=f".{args.output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                temporary_file.write(output_content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            os.replace(temporary_path, args.output)
+            print(json.dumps({
+                "status": "ok",
+                "split": args.split,
+                "records": len(output_content.splitlines()),
+                "output": str(args.output),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+            print(
+                json.dumps({"status": "error", "code": "dataset_export_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
 
     if args.command == "teacher-data-review":
         temporary_path: Path | None = None
