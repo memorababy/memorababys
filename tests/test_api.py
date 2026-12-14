@@ -333,3 +333,27 @@ def test_provider_extract_endpoint_fails_closed_when_unconfigured(tmp_path):
         response = client.post(f"/v1/episodes/{stored.json()['episode_id']}/extract")
         assert response.status_code == 503
         assert response.json()["detail"] == {"code": "extractor_not_configured"}
+
+
+def test_api_data_routes_fail_closed_without_client_authentication(tmp_path):
+    settings = Settings(database_path=tmp_path / "api-auth.sqlite3", namespace="api-auth")
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/health").status_code == 200
+        response = client.post("/v1/ingest", json={"text": "Synthetic private memory."})
+        assert response.status_code == 503
+        assert response.json()["detail"] == {"code": "api_auth_not_configured"}
+
+
+def test_api_data_routes_reject_missing_and_invalid_client_tokens(tmp_path):
+    settings = _settings(database_path=tmp_path / "api-auth.sqlite3", namespace="api-auth")
+    with TestClient(create_app(settings)) as client:
+        missing = client.post("/v1/ingest", json={"text": "Synthetic private memory."})
+        invalid = client.post(
+            "/v1/ingest",
+            json={"text": "Synthetic private memory."},
+            headers={"X-Memora-API-Key": "x" * 40},
+        )
+        assert missing.status_code == 401
+        assert invalid.status_code == 401
+        assert missing.json()["detail"] == {"code": "api_auth_required"}
+        assert invalid.json()["detail"] == {"code": "api_auth_required"}
