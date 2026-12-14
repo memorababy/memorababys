@@ -33,7 +33,6 @@ class IngestRequest(BaseModel):
     source_name: str | None = Field(default=None, max_length=512)
     source_reliability: Literal["unknown", "low", "medium", "high"] = "unknown"
     origin_external_ref: str | None = Field(default=None, max_length=512)
-    caller_id: str = Field(default="api_client", min_length=1, max_length=128)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
     occurred_at: AwareDatetime | None = None
     language: str | None = Field(default=None, max_length=512)
@@ -141,6 +140,20 @@ def create_app(
 
     in_flight = BoundedSemaphore(active.max_in_flight)
 
+    def api_access_dependency(api_key: Annotated[str | None, Header(alias="X-Memora-API-Key")] = None) -> str:
+        if not active.api_access_tokens:
+            raise HTTPException(status_code=503, detail={"code": "api_auth_not_configured"})
+        client_id = active.client_for_api_token(api_key) if api_key is not None else None
+        if client_id is None:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "api_auth_required"},
+                headers={"WWW-Authenticate": "Memora"},
+            )
+        return client_id
+
+    ApiAccess = Annotated[str, Depends(api_access_dependency)]
+
     def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
         if not in_flight.acquire(blocking=False):
             raise HTTPException(status_code=503, detail={"code": "capacity_exceeded"})
@@ -172,7 +185,7 @@ def create_app(
         return {"status": "ok"}
 
     @app.post("/v1/ingest", response_model=IngestResponse, status_code=201)
-    def ingest_endpoint(request: IngestRequest, connection: ConnectionDependency) -> IngestResponse:
+    def ingest_endpoint(request: IngestRequest, _api_client_id: ApiAccess, connection: ConnectionDependency) -> IngestResponse:
         try:
             result = ingest_text(
                 connection,
@@ -183,7 +196,7 @@ def create_app(
                 source_name=request.source_name,
                 source_reliability=request.source_reliability,
                 origin_external_ref=request.origin_external_ref,
-                caller_id=request.caller_id,
+                caller_id=_api_client_id,
                 idempotency_key=request.idempotency_key,
                 occurred_at=request.occurred_at,
                 language=request.language,
@@ -206,6 +219,7 @@ def create_app(
         episode_id: str,
         request: ExtractionPayload,
         response: Response,
+        _api_access: ApiAccess,
         connection: ConnectionDependency,
     ) -> ExtractionResponse:
         try:
@@ -229,6 +243,7 @@ def create_app(
         episode_id: str,
         response: Response,
         connection: ConnectionDependency,
+        _api_access: ApiAccess,
     ) -> ProviderExtractionResponse:
         if extraction_provider is None:
             raise HTTPException(status_code=503, detail={"code": "extractor_not_configured"})
@@ -257,6 +272,7 @@ def create_app(
     @app.post("/v1/retrieve")
     def retrieve_endpoint(
         request: RetrieveRequest,
+        _api_access: ApiAccess,
         connection: ConnectionDependency,
     ) -> dict[str, Any]:
         try:
@@ -276,6 +292,7 @@ def create_app(
     @app.post("/v1/redactions")
     def create_redaction_plan(
         request: RedactionPlanRequest,
+        _api_access: ApiAccess,
         connection: ConnectionDependency,
         authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
@@ -297,6 +314,7 @@ def create_app(
     def execute_redaction_plan(
         redaction_id: str,
         request: RedactionExecuteRequest,
+        _api_access: ApiAccess,
         connection: ConnectionDependency,
         authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
@@ -314,7 +332,7 @@ def create_app(
         return asdict(result)
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)
-    def get_episode_endpoint(episode_id: str, connection: ConnectionDependency) -> EpisodeResponse:
+    def get_episode_endpoint(episode_id: str, _api_access: ApiAccess, connection: ConnectionDependency) -> EpisodeResponse:
         episode = fetch_episode(connection, active, episode_id)
         if episode is None:
             raise HTTPException(status_code=404, detail={"code": "episode_not_found"})
