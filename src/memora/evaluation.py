@@ -245,16 +245,26 @@ def evaluate_provider(provider: ExtractionProvider, examples: Sequence[GoldenExa
     if len(examples) > _MAX_GOLDEN_EXAMPLES:
         raise ValueError("evaluation supports at most 10000 examples")
 
-    gold_totals = [Counter() for _ in range(5)]
-    predicted_totals = [Counter() for _ in range(5)]
+    gold_entities: Counter[EntitySignature] = Counter()
+    predicted_entities: Counter[EntitySignature] = Counter()
+    gold_mentions: Counter[MentionSignature] = Counter()
+    predicted_mentions: Counter[MentionSignature] = Counter()
+    gold_claims: Counter[ClaimSignature] = Counter()
+    predicted_claims: Counter[ClaimSignature] = Counter()
+    gold_evidence: Counter[EvidenceSignature] = Counter()
+    predicted_evidence: Counter[EvidenceSignature] = Counter()
+    gold_attributions: Counter[AttributionSignature] = Counter()
+    predicted_attributions: Counter[AttributionSignature] = Counter()
     errors: Counter[str] = Counter()
     successful = failed = exact = invalid_claims = invalid_mentions = 0
 
     for example in examples:
         gold = _counter_signatures(example.expected, example.text)
-        gold_counters = [gold.entities, gold.mentions, gold.claims, gold.evidence, gold.attributions]
-        for target, source in zip(gold_totals, gold_counters, strict=True):
-            target.update(source)
+        gold_entities.update(gold.entities)
+        gold_mentions.update(gold.mentions)
+        gold_claims.update(gold.claims)
+        gold_evidence.update(gold.evidence)
+        gold_attributions.update(gold.attributions)
 
         try:
             raw_output = provider.extract(example.text)
@@ -272,11 +282,17 @@ def evaluate_provider(provider: ExtractionProvider, examples: Sequence[GoldenExa
         successful += 1
         invalid_claims += actual.invalid_claims
         invalid_mentions += actual.invalid_mentions
-        actual_counters = [actual.entities, actual.mentions, actual.claims, actual.evidence, actual.attributions]
-        for target, source in zip(predicted_totals, actual_counters, strict=True):
-            target.update(source)
+        predicted_entities.update(actual.entities)
+        predicted_mentions.update(actual.mentions)
+        predicted_claims.update(actual.claims)
+        predicted_evidence.update(actual.evidence)
+        predicted_attributions.update(actual.attributions)
         if (
-            all(expected == predicted_items for expected, predicted_items in zip(gold_counters, actual_counters, strict=True))
+            gold.entities == actual.entities
+            and gold.mentions == actual.mentions
+            and gold.claims == actual.claims
+            and gold.evidence == actual.evidence
+            and gold.attributions == actual.attributions
             and actual.invalid_claims == 0
             and actual.invalid_mentions == 0
         ):
@@ -289,10 +305,10 @@ def evaluate_provider(provider: ExtractionProvider, examples: Sequence[GoldenExa
         exact_examples=exact,
         invalid_claims=invalid_claims,
         invalid_mentions=invalid_mentions,
-        entity=_metric(gold_totals[0], predicted_totals[0]),
-        mention=_metric(gold_totals[1], predicted_totals[1]),
-        claim=_metric(gold_totals[2], predicted_totals[2]),
-        evidence=_metric(gold_totals[3], predicted_totals[3]),
-        attribution=_metric(gold_totals[4], predicted_totals[4]),
+        entity=_metric(gold_entities, predicted_entities),
+        mention=_metric(gold_mentions, predicted_mentions),
+        claim=_metric(gold_claims, predicted_claims),
+        evidence=_metric(gold_evidence, predicted_evidence),
+        attribution=_metric(gold_attributions, predicted_attributions),
         errors_by_code=dict(sorted(errors.items())),
     )
