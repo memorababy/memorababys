@@ -3,6 +3,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from threading import BoundedSemaphore
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response
@@ -21,7 +22,7 @@ from memora.storage.integrity import check_database
 class IngestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=100_000)
     source_kind: str = Field(default="text", min_length=1, max_length=64)
     source_external_ref: str | None = Field(default=None, max_length=512)
     source_name: str | None = Field(default=None, max_length=512)
@@ -98,12 +99,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         initialize(active.database_path, active)
         yield
 
+    in_flight = BoundedSemaphore(active.max_in_flight)
+
     def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
-        connection = connect(active.database_path, active)
+        if not in_flight.acquire(blocking=False):
+            raise HTTPException(status_code=503, detail={"code": "capacity_exceeded"})
+        connection: sqlite3.Connection | None = None
         try:
+            connection = connect(active.database_path, active)
             yield connection
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()
+            in_flight.release()
 
     ConnectionDependency = Annotated[sqlite3.Connection, Depends(connection_dependency)]
     app = FastAPI(

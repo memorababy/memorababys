@@ -87,9 +87,17 @@ def split_text(text: str, max_chars: int = 1_200) -> tuple[TextSegment, ...]:
 
 def _canonical_json(value: Mapping[str, Any]) -> str:
     try:
-        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        encoded = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
     except (TypeError, ValueError) as exc:
         raise ValueError("metadata must contain JSON-compatible values") from exc
+    if len(encoded.encode("utf-8")) > 64 * 1024:
+        raise ValueError("metadata exceeds the 64 KiB limit")
     return encoded
 
 

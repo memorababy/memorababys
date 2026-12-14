@@ -6,7 +6,7 @@
 
 Milestones 1–4 have been merged into `main`: the foundation, synthetic text storage, validated caller-supplied claims/evidence, and bounded lexical retrieval.
 
-The current branch is developing two-phase redaction and a privacy-minimized replay ledger. The existing ingest and claim APIs still accept synthetic test data only; no neural extraction or semantic embedding model is included yet.
+Milestone 5 redaction is merged: plans are reviewed and hash-bound, a different operator approves execution, and a privacy-minimized ledger can replay deletions to backups. Milestone 6 is hardening the runtime and adding repeatable synthetic performance benchmarks. The existing ingest and claim APIs still accept synthetic test data only; no neural extraction or semantic embedding model is included yet.
 
 ## Requirements
 
@@ -42,6 +42,7 @@ Run the integrity checker and tests:
 ```bash
 memora check
 pytest
+python benchmarks/bench_pipeline.py --episodes 1000 --queries 100
 ```
 
 Start the local HTTP API:
@@ -65,7 +66,9 @@ The current HTTP routes are:
 - Use invented **synthetic** examples only. The database rejects records labelled `real`.
 - Never put API keys, WebSocket addresses containing credentials, private conversations, or personal memory databases in this public repository.
 - Local databases, environment files, model weights and generated datasets are excluded by `.gitignore`.
-- Do not remove the synthetic-only database guard until redaction is implemented, tested and explicitly reviewed.
+- The public HTTP API limits each process to at most four concurrent database requests by default. A saturated process returns HTTP 503 rather than queuing unlimited work.
+- Text episodes are capped at 100,000 characters; source metadata is capped at 64 KiB; structured extraction payloads are capped at 4 MiB.
+- Do not remove the synthetic-only database guard until redaction, real-backup replay, extraction coverage and retention operations have been separately reviewed and approved.
 
 ## Architecture
 
