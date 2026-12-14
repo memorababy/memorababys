@@ -184,7 +184,7 @@ def create_app(
         return {"status": "ok"}
 
     @app.post("/v1/ingest", response_model=IngestResponse, status_code=201)
-    def ingest_endpoint(request: IngestRequest, connection: ConnectionDependency, _api_access: ApiAccess) -> IngestResponse:
+    def ingest_endpoint(request: IngestRequest, _api_access: ApiAccess, connection: ConnectionDependency) -> IngestResponse:
         try:
             result = ingest_text(
                 connection,
@@ -218,8 +218,8 @@ def create_app(
         episode_id: str,
         request: ExtractionPayload,
         response: Response,
-        connection: ConnectionDependency,
         _api_access: ApiAccess,
+        connection: ConnectionDependency,
     ) -> ExtractionResponse:
         try:
             result = store_extraction(connection, active, episode_id, request)
@@ -271,8 +271,8 @@ def create_app(
     @app.post("/v1/retrieve")
     def retrieve_endpoint(
         request: RetrieveRequest,
-        connection: ConnectionDependency,
         _api_access: ApiAccess,
+        connection: ConnectionDependency,
     ) -> dict[str, Any]:
         try:
             result = retrieve_text(
@@ -291,8 +291,8 @@ def create_app(
     @app.post("/v1/redactions")
     def create_redaction_plan(
         request: RedactionPlanRequest,
-        connection: ConnectionDependency,
         _api_access: ApiAccess,
+        connection: ConnectionDependency,
         authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
         operator = _authenticated_redaction_operator(active, authorization)
@@ -313,8 +313,8 @@ def create_app(
     def execute_redaction_plan(
         redaction_id: str,
         request: RedactionExecuteRequest,
-        connection: ConnectionDependency,
         _api_access: ApiAccess,
+        connection: ConnectionDependency,
         authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
         operator = _authenticated_redaction_operator(active, authorization)
@@ -331,7 +331,7 @@ def create_app(
         return asdict(result)
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)
-    def get_episode_endpoint(episode_id: str, connection: ConnectionDependency, _api_access: ApiAccess) -> EpisodeResponse:
+    def get_episode_endpoint(episode_id: str, _api_access: ApiAccess, connection: ConnectionDependency) -> EpisodeResponse:
         episode = fetch_episode(connection, active, episode_id)
         if episode is None:
             raise HTTPException(status_code=404, detail={"code": "episode_not_found"})
