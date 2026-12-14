@@ -43,11 +43,14 @@ pytest
 python benchmarks/bench_pipeline.py --episodes 1000 --queries 100
 ```
 
-Start the local HTTP API:
+Configure at least one independent API client token before starting the HTTP API. Tokens must be unique random secrets of at least 32 characters and are supplied as a JSON array:
 
 ```bash
+export MEMORA_API_ACCESS_TOKENS='["replace-with-a-long-random-api-secret"]'
 uvicorn memora.api.app:app --reload
 ```
+
+Every memory/data endpoint requires this token in the `X-Memora-API-Key` header. With no API token configured, data routes fail closed with HTTP 503; missing or invalid tokens return HTTP 401. The public `/health` route exposes only database integrity status. API client tokens are separate from redaction operator credentials and are never stored in SQLite or the repository.
 
 The current HTTP routes are:
 
@@ -88,7 +91,7 @@ export MEMORA_REDACTION_OPERATOR_TOKENS='{"operator-a":"replace-with-a-long-rand
 
 Send the relevant token in the HTTP `Authorization: Bearer <token>` header. With no tokens configured, both redaction API routes return `503` and remain disabled. Missing or invalid credentials return `401`. A token is mapped to exactly one operator identity; the request body cannot choose or impersonate that identity. Store the two credentials separately and restrict access to the process environment and deployment host. If one person can read both secrets, the application cannot guarantee independent human approval.
 
-The local CLI also prompts for the operator token without echoing it. It derives the same trusted identity from the configured token map; operator names cannot be supplied as command-line arguments. Protect shell access, database files, backups and the host. The API bearer-token gate does not authenticate ordinary ingest, extraction, retrieval or episode-read routes, and local system administrators can access configured secrets; do not expose this development service to an untrusted network.
+The local CLI also prompts for the operator token without echoing it. It derives the same trusted identity from the configured token map; operator names cannot be supplied as command-line arguments. Protect shell access, database files, backups and the host. The API client-token gate protects ingest, extraction, retrieval, episode reads and redaction routes; redaction operations additionally require a separate operator bearer token and two distinct operators. Use HTTPS and a trusted reverse proxy for remote deployments. Local system administrators can access configured secrets and database files; keep host access restricted.
 
 The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not memory text, evidence quotes or names. Its hash chain detects accidental corruption but is not a digital signature; keep the ledger in separately protected storage and backups. Replay validates the complete ledger's structure and hash chain, then applies all entries in one SQLite transaction: if any entry fails, the full replay is rolled back.
 
