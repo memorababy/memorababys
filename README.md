@@ -4,7 +4,7 @@
 
 ## Current status
 
-Milestones 1–8 are in `main`: the storage/retrieval foundation, authenticated two-person redaction, atomic redaction-ledger replay, runtime limits, synthetic benchmark, provider-neutral extractor interface, and a synthetic teacher-proposal dataset with strict validation. The current branch adds signed reviewer attestations and an interactive curation workflow. The system remains synthetic-only; it has no compact, trained MEMORA model or semantic embedding model yet.
+Milestones 1–10 are in `main`: the storage/retrieval foundation, authenticated two-person redaction, atomic redaction-ledger replay, runtime limits, synthetic benchmarks, provider-neutral extraction, signed teacher-data review, and accepted-only split-specific export. The system remains synthetic-only. The teacher workflow can curate model-ready examples, but no MEMORA model weights have been trained and no semantic embedding model is selected yet.
 
 ## Requirements
 

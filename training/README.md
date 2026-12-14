@@ -1,8 +1,14 @@
 # Teacher-proposed dataset
 
-This folder is the initial **synthetic-only** corpus used to develop and test MEMORA's extractor contract. The seed file contains 10 fictional examples covering direct statements, negation, reported speech, ambiguous pronouns, hedging, jokes, same-name entity ambiguity, changes over time, event participation and hypotheticals.
+This is MEMORA's single canonical **synthetic-only** teacher dataset. Its signed review and split-specific export are the only supported path from teacher proposals to model-ready records. The seed file contains 10 fictional examples covering direct statements, negation, reported speech, ambiguous pronouns, hedging, jokes, same-name entity ambiguity, changes over time, event participation and hypotheticals.
 
 Every seed annotation is marked `proposed`. That status is deliberate: these are AI-generated proposals, not gold labels. A proposal becomes training-eligible only after a reviewer uses the interactive review command and signs the exact annotation with a private reviewer credential.
+
+## Teacher/student roles
+
+The teacher model proposes structured extractions; it does not approve its own labels. The reviewer inspects the original text and proposed extraction, then signs an explicit accept/reject decision. The future student model may train only from signed accepted `train` records. Use accepted `validation` records for model selection and reserve accepted `test` records for final evaluation. Never use the test split to tune prompts, thresholds or weights.
+
+The current repository implements proposal validation, signed human review and safe export. It does **not** yet implement gradient training, choose a student architecture, download model weights or claim that MEMORA has learned from these examples. That work starts only after the reviewed dataset and an independent evaluation protocol justify it.
 
 ## Dataset format
 
