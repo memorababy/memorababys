@@ -48,7 +48,7 @@ def _create_private_parents(parent: Path) -> None:
             directory.mkdir(mode=_PRIVATE_DIRECTORY_MODE)
         except FileExistsError:
             if not directory.is_dir():
-                raise DatabaseCapabilityError("database parent path is not a directory")
+                raise DatabaseCapabilityError("database parent path is not a directory") from exc
 
 
 def _secure_regular_file(path: Path, *, create: bool) -> None:
