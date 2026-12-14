@@ -208,7 +208,7 @@ def test_cli_signed_review_fails_closed_without_reviewer_credentials(tmp_path, m
 def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypatch, capsys):
     import hashlib
 
-    from memora.teacher_dataset import sign_teacher_dataset_record, validate_teacher_dataset_jsonl
+    from memora.teacher_dataset import sign_teacher_dataset_record
 
     reviewer_token = "private-reviewer-token-" + "r" * 40
     monkeypatch.setenv(
@@ -264,7 +264,6 @@ def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypa
     assert report["records"] == 1
     assert report["split"] == "train"
     exported = output_path.read_text(encoding="utf-8")
-    assert validate_teacher_dataset_jsonl  # validator import stays reachable for this test
     row = json.loads(exported)
     assert row["input_text"] == source_text
     assert row["example_id"] == "export-cli-1"
