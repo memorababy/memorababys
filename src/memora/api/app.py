@@ -1,8 +1,8 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
 import sqlite3
-from dataclasses import asdict
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response

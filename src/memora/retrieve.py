@@ -461,7 +461,10 @@ def _load_claim_matches(
                     source_kind=str(evidence_row["source_kind"]),
                     source_name=str(evidence_row["source_name"]) if evidence_row["source_name"] is not None else None,
                     origin_id=str(evidence_row["origin_id"]),
-                    origin_independence=str(evidence_row["origin_independence"]) if evidence_row["origin_independence"] is not None else None,
+                    origin_independence=(
+                        str(evidence_row["origin_independence"])
+                        if evidence_row["origin_independence"] is not None else None
+                    ),
                     origin_independence_decided_by=(
                         str(evidence_row["origin_independence_decided_by"])
                         if evidence_row["origin_independence_decided_by"] is not None else None
