@@ -137,6 +137,10 @@ def validate_reviewer_tokens(tokens: Mapping[str, str]) -> dict[str, str]:
             raise ValueError("invalid_reviewer_id")
         if not isinstance(token, str) or not 32 <= len(token) <= 512:
             raise ValueError("reviewer_tokens_must_contain_between_32_and_512_characters")
+        try:
+            token.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("reviewer_tokens_must_be_valid_utf8") from exc
         if token in seen_secrets or reviewer_id in clean:
             raise ValueError("reviewer_ids_and_tokens_must_be_unique")
         clean[reviewer_id] = token
@@ -164,7 +168,10 @@ def reviewer_id_for_token(tokens: Mapping[str, str], token: str) -> str | None:
     """Resolve a reviewer identity from a secret using constant-time byte comparisons."""
     if not isinstance(token, str):
         raise ValueError("reviewer_token_must_be_text")
-    candidate = token.encode("utf-8")
+    try:
+        candidate = token.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
     matched: str | None = None
     for reviewer_id, configured_token in validate_reviewer_tokens(tokens).items():
         if hmac.compare_digest(candidate, configured_token.encode("utf-8")):
