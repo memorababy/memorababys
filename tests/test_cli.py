@@ -321,3 +321,41 @@ def test_cli_student_evaluation_refuses_unreviewed_seed_labels(tmp_path, monkeyp
     error = json.loads(capsys.readouterr().err)
     assert error["code"] == "teacher_evaluation_failed"
     assert error["detail"] == "no_signed_accepted_examples_in_test_split"
+
+
+
+def test_cli_teacher_review_filters_split_and_limits_session(tmp_path, monkeypatch, capsys):
+    token = "batch-review-secret-" + "b" * 40
+    dataset_path = Path(__file__).parents[1] / "training" / "seed" / "proposed.jsonl"
+    output_path = tmp_path / "reviewed-test.jsonl"
+    monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", json.dumps({"reviewer-batch": token}))
+    monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: token)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "a")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-review",
+            "--input",
+            str(dataset_path),
+            "--output",
+            str(output_path),
+            "--split",
+            "test",
+            "--limit",
+            "1",
+        ],
+    )
+
+    assert main() == 0
+    output = capsys.readouterr().out
+    report_start = output.rfind('{\n  "reviewed_this_session"')
+    report = json.loads(output[report_start:])
+    records = [json.loads(line) for line in output_path.read_text(encoding="utf-8").splitlines()]
+
+    assert report["presented_this_session"] == 1
+    assert report["reviewed_this_session"] == 1
+    accepted = [record for record in records if record["annotation_status"] == "accepted"]
+    assert len(accepted) == 1
+    assert accepted[0]["split"] == "test"
+    assert sum(record["annotation_status"] == "accepted" for record in records if record["split"] != "test") == 0
