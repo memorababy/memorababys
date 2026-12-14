@@ -2,7 +2,7 @@
 
 This folder is the initial **synthetic-only** corpus used to develop and test MEMORA's extractor contract. The seed file contains 10 fictional examples covering direct statements, negation, reported speech, ambiguous pronouns, hedging, jokes, same-name entity ambiguity, changes over time, event participation and hypotheticals.
 
-Every seed annotation is marked `proposed`. That status is deliberate: these are AI-generated proposals, not gold labels. The validator refuses to count them as training or evaluation-ready until a human explicitly changes the status to `accepted` and records a reviewer ID and timezone-aware review timestamp.
+Every seed annotation is marked `proposed`. That status is deliberate: these are AI-generated proposals, not gold labels. A proposal becomes training-eligible only after a reviewer uses the interactive review command and signs the exact annotation with a private reviewer credential.
 
 ## Dataset format
 
@@ -14,23 +14,40 @@ Each JSONL line is one record with:
 - `split`: `train`, `validation`, or `test`. Keep the test split untouched until final evaluation.
 - `teacher_id` and `teacher_version`: who proposed the annotation and the proposal format version.
 - `annotation_status`: `proposed`, `accepted`, or `rejected`.
-- `review`: required for accepted/rejected records, with reviewer ID and timestamp.
+- `review`: reviewer ID, timezone-aware timestamp, optional note, and an HMAC-SHA256 signature.
 - `extraction`: the same entity/claim shape used by MEMORA's external extractor interface.
 
 All character offsets are zero-based Python Unicode character offsets and use an exclusive end index. Evidence quotes must match the source substring exactly. Entity references and attribution references must resolve inside the same example.
+
+## Configure a reviewer credential
+
+The local reviewer credential is not committed to GitHub. It is read from `MEMORA_DATASET_REVIEWER_TOKENS`, a JSON object mapping reviewer IDs to unique secrets of at least 32 characters:
+
+```bash
+export MEMORA_DATASET_REVIEWER_TOKENS='{"reviewer-1":"replace-with-a-long-random-private-secret"}'
+```
+
+Use a different, private secret for each reviewer. Do not put the secret in a dataset file, GitHub issue, commit, or chat message. Anyone with a reviewer secret can create signatures for that reviewer's ID.
+
+## Review proposed annotations
+
+```bash
+memora teacher-data-review --input training/seed/proposed.jsonl --output training/seed/reviewed.jsonl
+```
+
+The command prompts for the reviewer secret without echoing it. It displays the exact source text and proposed extraction, then requires an explicit accept, reject, or skip decision for each proposed record. It writes a new output file atomically and leaves the original proposal file unchanged.
+
+A signature binds the decision, reviewer ID, review timestamp, source text and hash, dataset split, teacher metadata, and complete extraction payload. Editing any of those fields after review invalidates the signature. To correct a label, edit a proposal first and then review/sign the corrected version.
 
 ## Validate
 
 ```bash
 memora teacher-data-validate --input training/seed/proposed.jsonl
+memora teacher-data-validate --input training/seed/reviewed.jsonl
 ```
 
-The validator checks JSONL structure, source hashes, synthetic-only marking, exact evidence spans, entity/attribution references, duplicate source text, and group-level split leakage. It reports how many records are structurally valid and how many have been accepted by a human.
+The validator checks JSONL structure, source hashes, synthetic-only marking, exact evidence spans, entity/attribution references, duplicate source text, group-level split leakage, and review signatures. To verify accepted/rejected records, the reviewer credential map must be available in `MEMORA_DATASET_REVIEWER_TOKENS`.
 
-**A passing validator does not prove that an annotation is factually correct.** It proves only that the record is structurally consistent with MEMORA's current extraction schema and its own source text. Review the interpretation, speaker chain, polarity, hedging, time, entity identity and omission decisions before accepting a record.
+Only signed, accepted records in the train split are training eligible. Signed, accepted validation/test records are evaluation-only. Proposed or rejected records are never eligible. A review signature proves possession of a configured secret, not that an annotation is objectively true or that the reviewer carefully inspected it. The person using the review command must compare the extraction with the original source and check speaker attribution, polarity, hedging, time, entity identity and omissions.
 
-## Training rule
-
-Only `accepted` records in the train split are eligible for training. Accepted validation/test records are evaluation-only. Proposed or rejected records are never eligible. Do not tune against the test split.
-
-Never add private conversation logs, personal memory databases, API keys, bearer tokens or real personal data to this public repository. Keep private corpora outside GitHub.
+Never add private conversation logs, personal memory databases, API keys, reviewer secrets, bearer tokens or real personal data to this public repository. Keep private corpora and credentials outside GitHub. The current ten examples remain proposals; no MEMORA model has been trained from them.
