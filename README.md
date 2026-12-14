@@ -66,6 +66,8 @@ The initial routes are:
 - `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
 - `POST /v1/retrieve` — return lexical episode/claim matches with source evidence and bounded explicit-link expansion.
+- `POST /v1/redactions` — create a non-destructive redaction plan and return its review hash/counts.
+- `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan.
 
 ## Safety during development
 
@@ -77,3 +79,14 @@ The initial routes are:
 ## Architecture
 
 See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
+
+## Redaction operations
+
+The first executable redaction release supports episode, source, origin and entity targets. It is deliberately two-step:
+
+1. Create and review a plan. The response includes affected-row counts and a SHA-256 plan digest, but never source text.
+2. Approve execution by sending the exact digest and an opaque approver ID. If underlying rows changed after planning, execution refuses and the plan must be recreated.
+
+The CLI supports `redaction-export-ledger` and `redaction-replay-ledger`. The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not memory text, evidence quotes or names. Its hash chain detects corruption but is not a digital signature; keep the ledger in separately protected storage and backups.
+
+**Important:** this repository still accepts synthetic data only. Entity redaction follows explicit `same_as` edges and recorded mention/name/identifier/claim/attribution references; it cannot discover mentions that an extractor never recorded. Do not use real personal data until the redaction workflow, coverage assumptions, backup-retention policy and restore/replay process have been separately reviewed.

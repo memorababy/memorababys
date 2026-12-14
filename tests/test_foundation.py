@@ -23,6 +23,7 @@ def test_startup_applies_all_migrations_and_is_repeatable(tmp_path):
         "0002_seed_predicates.sql",
         "0003_extraction_payload_hash.sql",
         "0004_entity_name_search.sql",
+        "0005_redaction_execution.sql",
     )
     assert second.applied_migrations == ()
     assert first.integrity.ok and second.integrity.ok

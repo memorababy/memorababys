@@ -1,5 +1,4 @@
-"""Small command-line entry point for the foundation milestone."""
-
+"""MEMORA command-line tools."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +7,13 @@ import sys
 from pathlib import Path
 
 from memora.config import Settings
+from memora.redaction import (
+    RedactionError,
+    execute_redaction,
+    plan_redaction,
+    replay_redaction_ledger,
+    write_redaction_ledger,
+)
 from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
@@ -20,6 +26,24 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("init-db", help="check SQLite, apply migrations and initialize the database")
     subparsers.add_parser("check", help="run SQLite and MEMORA integrity checks")
     subparsers.add_parser("version", help="print the MEMORA version")
+
+    plan = subparsers.add_parser("redaction-plan", help="create a non-destructive redaction plan")
+    plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
+    plan.add_argument("--target-id", required=True)
+    plan.add_argument("--reason-code", choices=("subject_request", "entered_in_error", "legal", "retention"), required=True)
+    plan.add_argument("--requested-by", required=True)
+
+    execute = subparsers.add_parser("redaction-execute", help="execute an exact approved redaction plan")
+    execute.add_argument("--redaction-id", required=True)
+    execute.add_argument("--expected-plan-sha256", required=True)
+    execute.add_argument("--approved-by", required=True)
+
+    export = subparsers.add_parser("redaction-export-ledger", help="export a privacy-minimized redaction ledger")
+    export.add_argument("--output", type=Path, required=True)
+
+    replay = subparsers.add_parser("redaction-replay-ledger", help="replay a validated redaction ledger")
+    replay.add_argument("--ledger", type=Path, required=True)
+    replay.add_argument("--replayed-by", required=True)
     return parser
 
 
@@ -44,6 +68,54 @@ def main() -> int:
             }, indent=2))
             return 0
 
+        if args.command in {
+            "redaction-plan", "redaction-execute", "redaction-export-ledger", "redaction-replay-ledger"
+        }:
+            initialize(database_path, settings)
+            with connect(database_path, settings) as connection:
+                if args.command == "redaction-plan":
+                    result = plan_redaction(
+                        connection, settings, args.target_kind, args.target_id,
+                        args.reason_code, args.requested_by,
+                    )
+                    print(json.dumps({
+                        "redaction_id": result.redaction_id,
+                        "target_kind": result.target_kind,
+                        "target_id": result.target_id,
+                        "plan_sha256": result.plan_sha256,
+                        "status": result.status,
+                        "item_counts": result.item_counts,
+                        "total_items": result.total_items,
+                    }, indent=2))
+                    return 0
+                if args.command == "redaction-execute":
+                    result = execute_redaction(
+                        connection, settings, args.redaction_id,
+                        args.expected_plan_sha256, args.approved_by,
+                    )
+                    print(json.dumps({
+                        "redaction_id": result.redaction_id,
+                        "status": result.status,
+                        "deleted_counts": result.deleted_counts,
+                        "updated_counts": result.updated_counts,
+                        "completed_at": result.completed_at,
+                    }, indent=2))
+                    return 0
+                if args.command == "redaction-export-ledger":
+                    count = write_redaction_ledger(connection, settings, args.output)
+                    print(json.dumps({"status": "ok", "entries": count, "output": str(args.output)}, indent=2))
+                    return 0
+                ledger_text = args.ledger.read_text(encoding="utf-8")
+                result = replay_redaction_ledger(connection, settings, ledger_text, args.replayed_by)
+                print(json.dumps({
+                    "entries": result.entries,
+                    "replayed": result.replayed,
+                    "already_present": result.already_present,
+                    "target_absent": result.target_absent,
+                    "redaction_ids": list(result.redaction_ids),
+                }, indent=2))
+                return 0
+
         with connect(database_path, settings) as connection:
             integrity_report = check_database(connection)
         print(json.dumps(
@@ -51,6 +123,9 @@ def main() -> int:
             indent=2,
         ))
         return 0 if integrity_report.ok else 1
+    except (RedactionError, ValueError, OSError) as exc:
+        print(json.dumps({"status": "error", "code": type(exc).__name__}), file=sys.stderr)
+        return 2
     except Exception as exc:  # CLI boundary: avoid printing SQL or user data.
         print(json.dumps({"status": "error", "code": type(exc).__name__}), file=sys.stderr)
         return 2

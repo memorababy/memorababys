@@ -29,7 +29,7 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
     checks: tuple[tuple[str, str], ...] = (
         (
             "origin_missing_independence_decision",
-            """SELECT o.id FROM origins o WHERE NOT EXISTS (
+            """SELECT o.id FROM origins o WHERE o.redaction_id IS NULL AND NOT EXISTS (
                  SELECT 1 FROM origin_decisions d WHERE d.origin_id = o.id
                ) LIMIT 1""",
         ),
