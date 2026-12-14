@@ -106,8 +106,6 @@ def build_extraction_prompt(text: str) -> str:
         "- Record explicit time values with valid_from/valid_to and a matching precision. Keep relative "
         "phrases in evidence.time_notes; never invent a calendar date from an unanchored relative phrase.\n"
         "- Calibrate extraction_confidence conservatively. Confidence is not a substitute for exact evidence.\n"
-        "- Do not turn a joke, nickname, quotation or uncertain statement into a stable fact. "
-        "Use an appropriate evidence mode or omit unsupported claims.\n"
         "- Do not create claims without exact supporting evidence. Do not output explanations.\n\n"
         "SOURCE_TEXT (JSON string):\n"
         f"{source_json}\n"
