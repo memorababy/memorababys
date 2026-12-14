@@ -239,3 +239,35 @@ def test_evaluator_refuses_training_split_and_empty_gold_split():
             split="validation",
             reviewer_tokens={"reviewer-one": token},
         )
+
+
+
+def test_claim_scoring_uses_first_mention_anchor_while_mention_recall_is_separate():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    source = gold["source_text"] + " Ada repeated it."
+    gold["source_text"] = source
+    gold["source_sha256"] = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    second_start = source.rindex("Ada")
+    gold["extraction"]["entities"][0]["mentions"].append({
+        "start_char": second_start,
+        "end_char": second_start + 3,
+        "confidence": 1.0,
+    })
+    gold = sign_teacher_dataset_record(
+        gold,
+        reviewer_id="reviewer-one",
+        reviewer_token=token,
+        decision="accepted",
+    )
+
+    report = evaluate_teacher_predictions(
+        _jsonl(gold),
+        _jsonl(_prediction()),
+        split="test",
+        reviewer_tokens={"reviewer-one": token},
+    )
+
+    assert report.entity_mentions.recall == 0.5
+    assert report.claims.f1 == 1.0
+    assert report.attribution_chain.accuracy == 1.0
