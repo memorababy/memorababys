@@ -176,9 +176,12 @@ def create_backup(
     destination = Path(backup_directory).expanduser() / filename
     if destination.resolve() == source_path.resolve():
         raise BackupError("backup_output_must_differ_from_source_database")
-    with connect(source_path, settings) as source:
+    source = connect(source_path, settings)
+    try:
         _validate_connection(source)
         return _publish_snapshot(source, destination)
+    finally:
+        source.close()
 
 
 def verify_backup(backup_path: str | Path) -> BackupReport:
@@ -214,8 +217,11 @@ def restore_backup(
     if output_path.resolve() == Path(verified.path).resolve():
         raise BackupError("restore_output_must_differ_from_backup")
 
-    with _readonly_connection(Path(verified.path)) as source:
+    source = _readonly_connection(Path(verified.path))
+    try:
         return _publish_snapshot(source, output_path)
+    finally:
+        source.close()
 
 
 def prune_backups(
