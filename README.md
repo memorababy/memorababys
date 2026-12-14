@@ -69,6 +69,7 @@ The current HTTP routes are:
 - Never put API keys, WebSocket addresses containing credentials, private conversations, or personal memory databases in this public repository.
 - Local databases, environment files, model weights and generated datasets are excluded by `.gitignore`.
 - The public HTTP API limits each process to at most four concurrent database requests by default. A saturated process returns HTTP 503 rather than queuing unlimited work.
+- On POSIX systems, MEMORA creates missing database directories with owner-only permissions and restricts the SQLite database, WAL and shared-memory files to mode `0600`; database and sidecar symlink paths are rejected. On Windows, configure restrictive NTFS ACLs for the database directory because `chmod` does not provide equivalent ACL enforcement.
 - Text episodes are capped at 100,000 characters; source metadata is capped at 64 KiB; structured extraction payloads are capped at 4 MiB.
 - Do not remove the synthetic-only database guard until redaction, real-backup replay, extraction coverage and retention operations have been separately reviewed and approved.
 
