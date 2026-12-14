@@ -164,15 +164,15 @@ def test_committed_seed_corpus_is_valid_but_not_training_ready():
     dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
     report = validate_teacher_dataset_jsonl(dataset_path.read_text(encoding="utf-8"))
 
-    assert report.records == 20
-    assert report.proposed == 20
+    assert report.records == 50
+    assert report.proposed == 50
     assert report.accepted == 0
-    assert report.train == 12
-    assert report.validation == 4
-    assert report.test == 4
+    assert report.train == 30
+    assert report.validation == 10
+    assert report.test == 10
     assert report.training_eligible == 0
     assert report.evaluation_eligible == 0
-    assert report.unique_groups == 20
+    assert report.unique_groups == 50
 
 def test_seed_annotations_preserve_hedging_hypotheticals_and_ambiguity():
     dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
@@ -464,3 +464,51 @@ def test_review_signing_rejects_unpaired_unicode_surrogate():
             reviewer_token="\ud800" * 32,
             decision="accepted",
         )
+
+
+
+def test_teacher_batch_three_covers_relations_time_and_abstention_cases():
+    dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
+    records = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines()]
+    by_id = {record["example_id"]: record for record in records}
+
+    reported = by_id["seed-026"]["extraction"]["claims"][0]["evidence"][0]
+    assert reported["mode"] == "reported"
+    assert reported["attributions"][-1]["entity_ref"] == "mina"
+
+    believed = by_id["seed-027"]["extraction"]["claims"][0]["evidence"][0]
+    assert believed["mode"] == "believed"
+    assert believed["hedged"] is True
+
+    assert by_id["seed-029"]["extraction"]["claims"] == []
+    assert by_id["seed-030"]["extraction"]["claims"] == []
+    assert by_id["seed-031"]["extraction"]["claims"] == []
+
+    historical = by_id["seed-034"]["extraction"]["claims"][0]
+    assert historical["valid_to"] == "2022"
+    assert historical["valid_to_precision"] == "year"
+
+    assert len(by_id["seed-036"]["extraction"]["claims"]) == 2
+    nora = by_id["seed-041"]["extraction"]["claims"][0]
+    assert nora["predicate_id"] == "has_attribute"
+    assert nora["object_value"] == "does not intend to join the committee"
+
+    minutes_report = by_id["seed-039"]["extraction"]["claims"][0]["evidence"][0]
+    assert minutes_report["mode"] == "reported"
+    assert minutes_report["attributions"][-1]["entity_ref"] == "minutes"
+
+    relative_time = by_id["seed-043"]["extraction"]["claims"][0]["evidence"][0]
+    assert relative_time["time_notes"] == {"relative_time": "last spring"}
+
+    yuki = by_id["seed-046"]["extraction"]["claims"][0]["evidence"][0]
+    assert yuki["mode"] == "believed"
+    assert yuki["hedged"] is True
+    assert by_id["seed-046"]["extraction"]["claims"][0]["predicate_id"] == "has_attribute"
+
+    hypothetical = by_id["seed-047"]["extraction"]["claims"][0]["evidence"][0]
+    assert hypothetical["mode"] == "hypothetical"
+
+    iris = by_id["seed-050"]["extraction"]["claims"][0]["evidence"][0]
+    assert iris["mode"] == "reported"
+    assert iris["hedged"] is True
+    assert iris["time_notes"] == {"relative_time": "tomorrow"}
