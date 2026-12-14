@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
