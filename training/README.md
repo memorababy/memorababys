@@ -27,7 +27,7 @@ All character offsets are zero-based Python Unicode character offsets and use an
 
 ## Configure a reviewer credential
 
-The local reviewer credential is not committed to GitHub. It is read from `MEMORA_DATASET_REVIEWER_TOKENS`, a JSON object mapping reviewer IDs to unique secrets of at least 32 characters:
+The local reviewer credential is not committed to GitHub. It is read from `MEMORA_DATASET_REVIEWER_TOKENS`, a strict JSON object mapping reviewer IDs to unique secrets of 32–512 characters:
 
 ```bash
 export MEMORA_DATASET_REVIEWER_TOKENS='{"reviewer-1":"replace-with-a-long-random-private-secret"}'
