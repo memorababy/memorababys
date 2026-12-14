@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from memora.claims import ExtractionPayload, store_extraction
 from memora.config import Settings
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
+from memora.redaction import RedactionError, execute_redaction, plan_redaction
 from memora.retrieve import retrieve_text
 from memora.startup import initialize
 from memora.storage.db import connect
@@ -41,6 +42,22 @@ class RetrieveRequest(BaseModel):
     max_hops: int = Field(default=1, ge=0, le=2)
     occurred_after: AwareDatetime | None = None
     occurred_before: AwareDatetime | None = None
+
+
+class RedactionPlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_kind: Literal["episode", "source", "origin", "entity"]
+    target_id: str = Field(min_length=1, max_length=128)
+    reason_code: Literal["subject_request", "entered_in_error", "legal", "retention"]
+    requested_by: str = Field(min_length=1, max_length=128)
+
+
+class RedactionExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_plan_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approved_by: str = Field(min_length=1, max_length=128)
 
 
 class ExtractionResponse(BaseModel):
@@ -173,6 +190,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail={"code": "invalid_retrieval_request"}) from exc
+        return asdict(result)
+
+    @app.post("/v1/redactions")
+    def create_redaction_plan(
+        request: RedactionPlanRequest,
+        connection: ConnectionDependency,
+    ) -> dict[str, Any]:
+        try:
+            result = plan_redaction(
+                connection,
+                active,
+                request.target_kind,
+                request.target_id,
+                request.reason_code,
+                request.requested_by,
+            )
+        except RedactionError as exc:
+            raise HTTPException(status_code=404, detail={"code": "redaction_target_not_found_or_invalid"}) from exc
+        return asdict(result)
+
+    @app.post("/v1/redactions/{redaction_id}/execute")
+    def execute_redaction_plan(
+        redaction_id: str,
+        request: RedactionExecuteRequest,
+        connection: ConnectionDependency,
+    ) -> dict[str, Any]:
+        try:
+            result = execute_redaction(
+                connection,
+                active,
+                redaction_id,
+                request.expected_plan_sha256,
+                request.approved_by,
+            )
+        except RedactionError as exc:
+            raise HTTPException(status_code=409, detail={"code": "redaction_plan_rejected"}) from exc
         return asdict(result)
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)

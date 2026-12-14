@@ -29,7 +29,7 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
     checks: tuple[tuple[str, str], ...] = (
         (
             "origin_missing_independence_decision",
-            """SELECT o.id FROM origins o WHERE NOT EXISTS (
+            """SELECT o.id FROM origins o WHERE o.redaction_id IS NULL AND NOT EXISTS (
                  SELECT 1 FROM origin_decisions d WHERE d.origin_id = o.id
                ) LIMIT 1""",
         ),
@@ -42,6 +42,8 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
             """SELECT e.id FROM episodes e WHERE e.redaction_id IS NOT NULL AND (
                  EXISTS (SELECT 1 FROM segments s WHERE s.episode_id = e.id) OR
                  EXISTS (SELECT 1 FROM mentions m WHERE m.episode_id = e.id) OR
+                 EXISTS (SELECT 1 FROM entity_names n WHERE n.episode_id = e.id) OR
+                 EXISTS (SELECT 1 FROM entity_identifiers i WHERE i.episode_id = e.id) OR
                  EXISTS (SELECT 1 FROM claim_evidence ce WHERE ce.episode_id = e.id) OR
                  EXISTS (SELECT 1 FROM extraction_runs er WHERE er.episode_id = e.id)
                ) LIMIT 1""",
@@ -55,6 +57,13 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
         (
             "redacted_origin_retains_external_ref",
             "SELECT id FROM origins WHERE redaction_id IS NOT NULL AND external_ref IS NOT NULL LIMIT 1",
+        ),
+        (
+            "redacted_origin_retains_history",
+            """SELECT o.id FROM origins o WHERE o.redaction_id IS NOT NULL AND (
+                 EXISTS (SELECT 1 FROM origin_decisions d WHERE d.origin_id = o.id) OR
+                 EXISTS (SELECT 1 FROM origin_links l WHERE l.origin_a = o.id OR l.origin_b = o.id)
+               ) LIMIT 1""",
         ),
         (
             "invalid_segment_bounds",
@@ -157,6 +166,16 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
             "missing_claim_fts_row",
             """SELECT c.id FROM claims c LEFT JOIN claims_fts f ON f.claim_id = c.id
                WHERE f.claim_id IS NULL LIMIT 1""",
+        ),
+        (
+            "missing_segment_fts_row",
+            """SELECT s.id FROM segments s LEFT JOIN segments_fts f ON f.segment_id = s.id
+               WHERE f.segment_id IS NULL LIMIT 1""",
+        ),
+        (
+            "orphan_segment_fts_row",
+            """SELECT f.segment_id FROM segments_fts f LEFT JOIN segments s ON s.id = f.segment_id
+               WHERE s.id IS NULL LIMIT 1""",
         ),
         (
             "orphan_claim_fts_row",

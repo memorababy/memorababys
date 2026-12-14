@@ -23,6 +23,7 @@ def test_startup_applies_all_migrations_and_is_repeatable(tmp_path):
         "0002_seed_predicates.sql",
         "0003_extraction_payload_hash.sql",
         "0004_entity_name_search.sql",
+        "0005_redaction_execution.sql",
     )
     assert second.applied_migrations == ()
     assert first.integrity.ok and second.integrity.ok
@@ -138,7 +139,11 @@ def test_source_sensitive_fields_can_only_be_cleared_under_approved_redaction(da
     database.execute(
         "INSERT INTO redaction_items(redaction_id, table_name, row_id) VALUES ('red_src', 'sources', 'src_test')"
     )
-    database.execute("UPDATE redactions SET status='executing' WHERE id='red_src'")
+    database.execute(
+        """UPDATE redactions
+           SET status='executing', approved_by='test-approver', approved_at='2026-01-02T00:00:30Z'
+           WHERE id='red_src'"""
+    )
     database.execute(
         """UPDATE sources SET name=NULL, external_ref=NULL, metadata_json='{}',
            reliability='unknown', redaction_id='red_src' WHERE id='src_test'"""
@@ -183,7 +188,11 @@ def test_origin_decision_cannot_be_added_after_origin_redaction(database):
     database.execute(
         "INSERT INTO redaction_items(redaction_id, table_name, row_id) VALUES ('red_ori', 'origins', 'ori_test')"
     )
-    database.execute("UPDATE redactions SET status='executing' WHERE id='red_ori'")
+    database.execute(
+        """UPDATE redactions
+           SET status='executing', approved_by='test-approver', approved_at='2026-01-02T00:00:30Z'
+           WHERE id='red_ori'"""
+    )
     database.execute("UPDATE origins SET external_ref=NULL, redaction_id='red_ori' WHERE id='ori_test'")
     with pytest.raises(sqlite3.IntegrityError, match="redacted origin"):
         database.execute(
@@ -208,3 +217,25 @@ def test_integrity_detects_cross_namespace_reference(database):
     database.execute("UPDATE sources SET namespace='other' WHERE id='src_test'")
     assert "namespace_mismatch_episode_source" in check_database(database).problems
 
+
+
+
+def test_redaction_sqlite_trigger_rejects_self_approval(database):
+    database.execute(
+        """INSERT INTO redactions
+           (id, namespace, target_kind, target_id, reason_code, requested_by,
+            plan_sha256, status, created_at)
+           VALUES ('red_self_approval', 'default', 'episode', 'ep_missing',
+                   'subject_request', 'same_operator', 'plan-hash', 'planned',
+                   '2026-01-01T00:00:00Z')"""
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        database.execute(
+            """UPDATE redactions
+               SET status='executing', approved_by='same_operator',
+                   approved_at='2026-01-01T00:00:30Z'
+               WHERE id='red_self_approval'"""
+        )
+    assert database.execute(
+        "SELECT status FROM redactions WHERE id='red_self_approval'"
+    ).fetchone()[0] == "planned"

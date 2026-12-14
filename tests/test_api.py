@@ -134,3 +134,41 @@ def test_api_retrieve_returns_episode_context(tmp_path):
             json={"query": "!!!", "unknown_field": True},
         )
         assert invalid.status_code == 422
+
+
+def test_api_redaction_requires_a_plan_and_approval(tmp_path):
+    settings = Settings(database_path=tmp_path / "redaction.sqlite3", namespace="api-redaction")
+    with TestClient(create_app(settings)) as client:
+        stored = client.post("/v1/ingest", json={"text": "Synthetic API memory about Linus."})
+        episode_id = stored.json()["episode_id"]
+        planned = client.post("/v1/redactions", json={
+            "target_kind": "episode",
+            "target_id": episode_id,
+            "reason_code": "subject_request",
+            "requested_by": "test-operator",
+        })
+        assert planned.status_code == 200
+        plan = planned.json()
+        assert plan["status"] == "planned"
+        assert plan["total_items"] > 0
+
+        wrong = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
+            "expected_plan_sha256": "0" * 64,
+            "approved_by": "test-approver",
+        })
+        assert wrong.status_code == 409
+        assert client.get(f"/v1/episodes/{episode_id}").status_code == 200
+
+        self_approved = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
+            "expected_plan_sha256": plan["plan_sha256"],
+            "approved_by": "test-operator",
+        })
+        assert self_approved.status_code == 409
+
+        executed = client.post(f"/v1/redactions/{plan['redaction_id']}/execute", json={
+            "expected_plan_sha256": plan["plan_sha256"],
+            "approved_by": "test-approver",
+        })
+        assert executed.status_code == 200
+        assert executed.json()["status"] == "completed"
+        assert client.get(f"/v1/episodes/{episode_id}").status_code == 404

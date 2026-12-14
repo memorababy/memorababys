@@ -69,7 +69,7 @@ The `sources` table can contain sensitive names, external references and metadat
 2. **Store text:** episode ingestion, segmentation, idempotency, queued extraction runs and initial API routes.
 3. **Claims on ingest:** caller-supplied claims, attribution, conservative identity, origins and evidence. The initial implementation validates structured outputs supplied by a client; it does not infer them from text.
 4. **Retrieve:** lexical indexed search, entity-name lookup, bounded explicit-link expansion, rank fusion, evidence return and occurrence-time filters.
-5. **Redaction:** plan, review, execute, physical scrubbing and backup-ledger replay.
+5. **Redaction:** two-phase plan/approval, dependency-aware scrubbing, integrity verification and external hash-chained backup-ledger replay. Real data remains blocked until a separate privacy/operations review.
 6. **Measure and harden:** scale/quality benchmarks and release documentation.
 
 Only synthetic invented data may be used until the real-data gate is signed off.
