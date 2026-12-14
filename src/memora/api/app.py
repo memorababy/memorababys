@@ -55,7 +55,7 @@ class RedactionPlanRequest(BaseModel):
 
     target_kind: Literal["episode", "source", "origin", "entity"]
     target_id: str = Field(min_length=1, max_length=128)
-    reason_code: Literal["subject_request", "entered_in_error", "legal", "retention")
+    reason_code: Literal["subject_request", "entered_in_error", "legal", "retention"]
 
 
 class RedactionExecuteRequest(BaseModel):
