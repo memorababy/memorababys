@@ -208,6 +208,10 @@ def sign_teacher_dataset_record(
         raise ValueError("invalid_reviewer_id")
     if not isinstance(reviewer_token, str) or not 32 <= len(reviewer_token) <= 512:
         raise ValueError("reviewer_token_must_contain_between_32_and_512_characters")
+    try:
+        reviewer_token_bytes = reviewer_token.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("reviewer_token_must_be_valid_utf8") from exc
     timestamp = reviewed_at or datetime.now(UTC)
     draft = dict(record_data)
     draft["annotation_status"] = decision
@@ -218,7 +222,7 @@ def sign_teacher_dataset_record(
         "signature": "0" * 64,
     }
     record = TeacherDatasetRecord.model_validate(draft)
-    signature = hmac.new(reviewer_token.encode("utf-8"), _review_message(record), hashlib.sha256).hexdigest()
+    signature = hmac.new(reviewer_token_bytes, _review_message(record), hashlib.sha256).hexdigest()
     signed = record.model_dump(mode="json")
     assert signed["review"] is not None
     signed["review"]["signature"] = signature
