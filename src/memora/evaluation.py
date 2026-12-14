@@ -109,7 +109,8 @@ def _accuracy(gold: Counter[Any], predicted: Counter[Any], denominator: int) -> 
 def _entity_identity(entity: Any) -> tuple[Any, ...]:
     mentions = tuple(sorted((item.start_char, item.end_char) for item in entity.mentions))
     if mentions:
-        return ("span", entity.entity_type, mentions)
+        # Anchor claim identity on the first mention; score every mention separately.
+        return ("span", entity.entity_type, mentions[0])
     normalized_name = unicodedata.normalize("NFKC", entity.name).strip().casefold()
     return ("name", entity.entity_type, normalized_name)
 
