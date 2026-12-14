@@ -289,7 +289,7 @@ def test_settings_enforce_memory_and_text_caps():
 
 def test_api_access_tokens_require_unique_long_secrets():
     with pytest.raises(ValueError, match="between 32 and 512"):
-        Settings(api_access_tokens=("short",)).validate()
+        Settings(api_access_tokens=(("client-a", "short"),)).validate()
     with pytest.raises(ValueError, match="unique"):
         Settings(api_access_tokens=(("client-a", "a" * 40), ("client-b", "a" * 40))).validate()
     Settings(api_access_tokens=(("client-a", "a" * 40), ("client-b", "b" * 40))).validate()
