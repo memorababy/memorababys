@@ -46,11 +46,11 @@ python benchmarks/bench_pipeline.py --episodes 1000 --queries 100
 Configure at least one independent API client token before starting the HTTP API. Tokens must be unique random secrets of at least 32 characters and are supplied as a JSON array:
 
 ```bash
-export MEMORA_API_ACCESS_TOKENS='["replace-with-a-long-random-api-secret"]'
+export MEMORA_API_ACCESS_TOKENS='{"my-ai-client":"replace-with-a-long-random-api-secret"}'
 uvicorn memora.api.app:app --reload
 ```
 
-Every memory/data endpoint requires this token in the `X-Memora-API-Key` header. With no API token configured, data routes fail closed with HTTP 503; missing or invalid tokens return HTTP 401. The public `/health` route exposes only database integrity status. API client tokens are separate from redaction operator credentials and are never stored in SQLite or the repository.
+Every memory/data endpoint requires this token in the `X-Memora-API-Key` header. The configured client ID is recorded as the trusted ingest caller; clients cannot spoof it in request JSON. With no API token configured, data routes fail closed with HTTP 503; missing or invalid tokens return HTTP 401. The public `/health` route exposes only database integrity status. API client tokens are separate from redaction operator credentials and are never stored in SQLite or the repository.
 
 The current HTTP routes are:
 
