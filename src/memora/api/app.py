@@ -7,8 +7,8 @@ from typing import Annotated, Any, Literal
 from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from memora.config import Settings
 from memora.claims import ExtractionPayload, store_extraction
+from memora.config import Settings
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
 from memora.startup import initialize
 from memora.storage.db import connect
@@ -80,7 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="MEMORA",
         version="0.1.0",
-        description="A provenance-first memory component. This milestone stores synthetic text; it does not extract facts.",
+        description="A provenance-first memory component. It stores synthetic text and validates caller-supplied claims; it does not infer facts from raw text.",
         lifespan=lifespan,
     )
 
@@ -119,6 +119,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ingested_at=result.ingested_at,
             segment_count=result.segment_count,
             created=result.created,
+        )
+
+    @app.post("/v1/episodes/{episode_id}/extractions", response_model=ExtractionResponse)
+    def extract_episode_endpoint(
+        episode_id: str,
+        request: ExtractionPayload,
+        response: Response,
+        connection: ConnectionDependency,
+    ) -> ExtractionResponse:
+        try:
+            result = store_extraction(connection, active, episode_id, request)
+        except ValueError as exc:
+            if str(exc) == "episode_not_found":
+                raise HTTPException(status_code=404, detail={"code": "episode_not_found"}) from exc
+            raise HTTPException(status_code=422, detail={"code": "invalid_extraction_request"}) from exc
+        response.status_code = 201 if result.created else 200
+        return ExtractionResponse(
+            extraction_run_id=result.extraction_run_id,
+            created=result.created,
+            stats=result.stats,
         )
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)

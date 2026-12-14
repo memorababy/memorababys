@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from memora.claims import ExtractionPayload, store_extraction
+from memora.claims import store_extraction
 from memora.config import Settings
 from memora.ingest import ingest_text
 from memora.storage.integrity import check_database
