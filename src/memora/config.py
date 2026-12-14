@@ -45,8 +45,8 @@ class Settings:
         if not self.namespace.strip():
             raise ValueError("namespace must not be blank")
 
-        if any(len(token) < 32 for token in self.api_access_tokens):
-            raise ValueError("API access tokens must contain at least 32 characters")
+        if any(not isinstance(token, str) or not 32 <= len(token) <= 512 for token in self.api_access_tokens):
+            raise ValueError("API access tokens must contain between 32 and 512 characters")
         if len(set(self.api_access_tokens)) != len(self.api_access_tokens):
             raise ValueError("API access tokens must be unique")
         if self.redaction_operator_tokens and len(self.redaction_operator_tokens) < 2:
