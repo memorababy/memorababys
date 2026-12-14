@@ -451,3 +451,15 @@ def test_reviewer_credentials_reject_unpaired_unicode_surrogates():
     with pytest.raises(ValueError, match="valid_utf8"):
         validate_reviewer_tokens({"reviewer": invalid_token})
     assert reviewer_id_for_token({"reviewer": "x" * 32}, invalid_token) is None
+
+
+
+def test_review_signing_rejects_unpaired_unicode_surrogate():
+    proposal = _record('🧠 Ada said, "I like pears."')
+    with pytest.raises(ValueError, match="reviewer_token_must_be_valid_utf8"):
+        sign_teacher_dataset_record(
+            proposal,
+            reviewer_id="reviewer-one",
+            reviewer_token="\ud800" * 32,
+            decision="accepted",
+        )
