@@ -105,6 +105,33 @@ def _in_clause(values: Iterable[str]) -> tuple[str, tuple[str, ...]]:
     return ",".join("?" for _ in ordered), ordered
 
 
+def _begin_write_transaction(connection: sqlite3.Connection) -> str | None:
+    """Begin a transaction, or a savepoint when called inside a larger operation."""
+    if connection.in_transaction:
+        savepoint = new_id("sp")
+        connection.execute(f"SAVEPOINT {savepoint}")
+        return savepoint
+    connection.execute("BEGIN IMMEDIATE")
+    return None
+
+
+def _commit_write_transaction(connection: sqlite3.Connection, savepoint: str | None) -> None:
+    if savepoint is None:
+        connection.commit()
+    else:
+        connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+
+
+def _rollback_write_transaction(connection: sqlite3.Connection, savepoint: str | None) -> None:
+    if not connection.in_transaction:
+        return
+    if savepoint is None:
+        connection.rollback()
+    else:
+        connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+
+
 def _same_as_component(
     connection: sqlite3.Connection,
     namespace: str,
@@ -520,9 +547,7 @@ def plan_redaction(
         raise RedactionError("target_id must contain 1-128 characters")
     if reason_code not in {"subject_request", "entered_in_error", "legal", "retention"}:
         raise RedactionError("unsupported redaction reason")
-    if connection.in_transaction:
-        raise RedactionError("plan_redaction requires a connection with no open transaction")
-    connection.execute("BEGIN IMMEDIATE")
+    savepoint = _begin_write_transaction(connection)
     try:
         scope = _collect_scope(connection, settings, target_kind, target_id, forced_target_ids)
         if not scope:
@@ -548,13 +573,12 @@ def plan_redaction(
                 "INSERT INTO redaction_items(redaction_id, table_name, row_id) VALUES (?, ?, ?)",
                 [(red_id, table, row_id) for row_id in sorted(ids)],
             )
-        connection.commit()
+        _commit_write_transaction(connection, savepoint)
         counts = {table: len(ids) for table, ids in sorted(scope.items())}
         return RedactionPlan(red_id, settings.namespace, target_kind, target_id, target_ids,
                              digest, "planned", counts, sum(counts.values()), created_at)
     except Exception:
-        if connection.in_transaction:
-            connection.rollback()
+        _rollback_write_transaction(connection, savepoint)
         raise
 
 
@@ -583,9 +607,7 @@ def execute_redaction(
     """Execute only an unchanged, explicitly approved plan in one SQL transaction."""
     settings.validate()
     approved_by = _validate_operator(approved_by, "approved_by")
-    if connection.in_transaction:
-        raise RedactionError("execute_redaction requires a connection with no open transaction")
-    connection.execute("BEGIN IMMEDIATE")
+    savepoint = _begin_write_transaction(connection)
     try:
         redaction = connection.execute(
             "SELECT * FROM redactions WHERE id = ? AND namespace = ?",
@@ -723,14 +745,13 @@ def execute_redaction(
         report = check_database(connection)
         if not report.ok:
             raise RedactionError("post-redaction integrity check failed: " + ",".join(report.problems))
-        connection.commit()
+        _commit_write_transaction(connection, savepoint)
         return RedactionExecution(
             redaction_id, "completed", expected_plan_sha256,
             dict(sorted(deleted.items())), dict(sorted(updated.items())), completed_at,
         )
     except Exception:
-        if connection.in_transaction:
-            connection.rollback()
+        _rollback_write_transaction(connection, savepoint)
         raise
 
 
@@ -940,92 +961,106 @@ def replay_redaction_ledger(
         records.append(entry)
         previous = digest
 
-    replayed = already_present = target_absent = 0
-    replay_ids: list[str] = []
-    for entry in records:
-        redaction_id = str(entry["redaction_id"])
-        existing = connection.execute(
-            "SELECT 1 FROM redactions WHERE id = ? AND namespace = ?",
-            (redaction_id, settings.namespace),
-        ).fetchone()
-        if existing is not None:
-            existing_detail = connection.execute(
-                """SELECT status, target_kind, target_id, target_ids_json, reason_code,
-                          plan_sha256, replay_of_entry_sha256
-                   FROM redactions WHERE id = ? AND namespace = ?""",
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        replayed = already_present = target_absent = 0
+        replay_ids: list[str] = []
+        for entry in records:
+            redaction_id = str(entry["redaction_id"])
+            existing = connection.execute(
+                "SELECT 1 FROM redactions WHERE id = ? AND namespace = ?",
                 (redaction_id, settings.namespace),
             ).fetchone()
-            existing_targets = json.loads(str(existing_detail["target_ids_json"]))
-            is_original_entry = (
-                existing_detail["replay_of_entry_sha256"] is None
-                and str(existing_detail["plan_sha256"]) == str(entry["plan_sha256"])
-            )
-            is_replayed_entry = (
-                existing_detail["replay_of_entry_sha256"] == entry["entry_sha256"]
-            )
-            if (
-                str(existing_detail["status"]) == "completed"
-                and str(existing_detail["target_kind"]) == str(entry["target_kind"])
-                and str(existing_detail["target_id"]) == str(entry["target_id"])
-                and existing_targets == entry["target_ids"]
-                and str(existing_detail["reason_code"]) == str(entry["reason_code"])
-                and (is_original_entry or is_replayed_entry)
-            ):
-                already_present += 1
-                replay_ids.append(redaction_id)
+            if existing is not None:
+                existing_detail = connection.execute(
+                    """SELECT status, target_kind, target_id, target_ids_json, reason_code,
+                              plan_sha256, replay_of_entry_sha256
+                       FROM redactions WHERE id = ? AND namespace = ?""",
+                    (redaction_id, settings.namespace),
+                ).fetchone()
+                existing_targets = json.loads(str(existing_detail["target_ids_json"]))
+                is_original_entry = (
+                    existing_detail["replay_of_entry_sha256"] is None
+                    and str(existing_detail["plan_sha256"]) == str(entry["plan_sha256"])
+                )
+                is_replayed_entry = (
+                    existing_detail["replay_of_entry_sha256"] == entry["entry_sha256"]
+                )
+                if (
+                    str(existing_detail["status"]) == "completed"
+                    and str(existing_detail["target_kind"]) == str(entry["target_kind"])
+                    and str(existing_detail["target_id"]) == str(entry["target_id"])
+                    and existing_targets == entry["target_ids"]
+                    and str(existing_detail["reason_code"]) == str(entry["reason_code"])
+                    and (is_original_entry or is_replayed_entry)
+                ):
+                    already_present += 1
+                    replay_ids.append(redaction_id)
+                    continue
+                raise RedactionError("ledger redaction ID conflicts with an existing record")
+
+            kind = cast(TargetKind, str(entry["target_kind"]))
+            target_id = str(entry["target_id"])
+            target_ids = tuple(str(item) for item in entry["target_ids"])
+            if kind == "episode":
+                present = connection.execute(
+                    "SELECT 1 FROM episodes WHERE id = ? AND namespace = ? AND redaction_id IS NULL",
+                    (target_id, settings.namespace),
+                ).fetchone() is not None
+            elif kind == "source":
+                present = connection.execute(
+                    "SELECT 1 FROM sources WHERE id = ? AND namespace = ? AND redaction_id IS NULL",
+                    (target_id, settings.namespace),
+                ).fetchone() is not None
+            elif kind == "origin":
+                present = connection.execute(
+                    "SELECT 1 FROM origins WHERE id = ? AND namespace = ? AND redaction_id IS NULL",
+                    (target_id, settings.namespace),
+                ).fetchone() is not None
+            else:
+                placeholders, params = _in_clause(target_ids)
+                present = bool(_select_ids(
+                    connection,
+                    f"SELECT id FROM entities WHERE namespace = ? AND id IN ({placeholders})",
+                    (settings.namespace, *params),
+                ))
+            if not present:
+                target_absent += 1
                 continue
-            raise RedactionError("ledger redaction ID conflicts with an existing record")
 
-        kind = cast(TargetKind, str(entry["target_kind"]))
-        target_id = str(entry["target_id"])
-        target_ids = tuple(str(item) for item in entry["target_ids"])
-        if kind == "episode":
-            present = connection.execute(
-                "SELECT 1 FROM episodes WHERE id = ? AND namespace = ? AND redaction_id IS NULL",
-                (target_id, settings.namespace),
-            ).fetchone() is not None
-        elif kind == "source":
-            present = connection.execute(
-                "SELECT 1 FROM sources WHERE id = ? AND namespace = ? AND redaction_id IS NULL",
-                (target_id, settings.namespace),
-            ).fetchone() is not None
-        elif kind == "origin":
-            present = connection.execute(
-                "SELECT 1 FROM origins WHERE id = ? AND namespace = ? AND redaction_id IS NULL",
-                (target_id, settings.namespace),
-            ).fetchone() is not None
-        else:
-            placeholders, params = _in_clause(target_ids)
-            present = bool(_select_ids(
+            plan = plan_redaction(
                 connection,
-                f"SELECT id FROM entities WHERE namespace = ? AND id IN ({placeholders})",
-                (settings.namespace, *params),
-            ))
-        if not present:
-            target_absent += 1
-            continue
+                settings,
+                kind,
+                target_id,
+                cast(ReasonCode, str(entry["reason_code"])),
+                f"ledger-request:{str(entry['requested_by_sha256'])[:32]}",
+                clock=clock,
+                redaction_id=redaction_id,
+                forced_target_ids=target_ids,
+                replay_of_entry_sha256=str(entry["entry_sha256"]),
+            )
+            execute_redaction(
+                connection,
+                settings,
+                plan.redaction_id,
+                plan.plan_sha256,
+                f"ledger-replay:{hashlib.sha256(replayed_by.encode('utf-8')).hexdigest()[:32]}",
+                clock=clock,
+            )
+            replayed += 1
+            replay_ids.append(redaction_id)
 
-        plan = plan_redaction(
-            connection,
-            settings,
-            kind,
-            target_id,
-            cast(ReasonCode, str(entry["reason_code"])),
-            f"ledger-request:{str(entry['requested_by_sha256'])[:32]}",
-            clock=clock,
-            redaction_id=redaction_id,
-            forced_target_ids=target_ids,
-            replay_of_entry_sha256=str(entry["entry_sha256"]),
-        )
-        execute_redaction(
-            connection,
-            settings,
-            plan.redaction_id,
-            plan.plan_sha256,
-            f"ledger-replay:{hashlib.sha256(replayed_by.encode('utf-8')).hexdigest()[:32]}",
-            clock=clock,
-        )
-        replayed += 1
-        replay_ids.append(redaction_id)
+
+        from memora.storage.integrity import check_database
+
+        report = check_database(connection)
+        if not report.ok:
+            raise RedactionError("post-replay integrity check failed: " + ",".join(report.problems))
+        connection.commit()
+    except Exception:
+        if connection.in_transaction:
+            connection.rollback()
+        raise
 
     return LedgerReplayResult(len(records), replayed, already_present, target_absent, tuple(replay_ids))
