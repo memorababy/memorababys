@@ -200,7 +200,14 @@ def test_api_redaction_requires_distinct_authenticated_operators(tmp_path):
         plan = planned.json()
         assert plan["status"] == "planned"
         assert plan["total_items"] > 0
-        assert plan["requested_by"] == "requester"
+        from memora.storage.db import connect
+
+        with connect(settings.database_path, settings) as connection:
+            requested_by = connection.execute(
+                "SELECT requested_by FROM redactions WHERE id = ?",
+                (plan["redaction_id"],),
+            ).fetchone()[0]
+        assert requested_by == "requester"
 
         wrong_digest = client.post(
             f"/v1/redactions/{plan['redaction_id']}/execute",
