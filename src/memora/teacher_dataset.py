@@ -223,7 +223,7 @@ def export_accepted_teacher_data_jsonl(
     validate_teacher_dataset_jsonl(content, tokens)
 
     exported: list[str] = []
-    for line_number, line in enumerate(content.splitlines(), start=1):
+    for line in content.splitlines():
         if not line.strip():
             continue
         raw: Any = json.loads(line)
@@ -250,7 +250,7 @@ def export_accepted_teacher_data_jsonl(
 
     if not exported:
         raise ValueError(f"no_signed_accepted_examples_in_{split}_split")
-    return "\\n".join(exported) + "\\n"
+    return "\n".join(exported) + "\n"
 
 
 def validate_teacher_dataset_jsonl(
