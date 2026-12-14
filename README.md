@@ -43,7 +43,7 @@ pytest
 python benchmarks/bench_pipeline.py --episodes 1000 --queries 100
 ```
 
-Configure at least one independent API client token before starting the HTTP API. Tokens must be unique random secrets of at least 32 characters and are supplied as a JSON array:
+Configure at least one independent API client token before starting the HTTP API. Tokens must be unique random secrets of at least 32 characters and are supplied as a JSON object mapping client IDs to secrets:
 
 ```bash
 export MEMORA_API_ACCESS_TOKENS='{"my-ai-client":"replace-with-a-long-random-api-secret"}'
