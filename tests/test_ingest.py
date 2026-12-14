@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-import pytest
 
 from memora.config import Settings
 from memora.ingest import IngestConflict, fetch_episode, ingest_text, split_text
