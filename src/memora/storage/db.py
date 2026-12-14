@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
 from memora.config import Settings
 
 MIN_SQLITE_VERSION = (3, 37, 0)
+_PRIVATE_FILE_MODE = 0o600
+_PRIVATE_DIRECTORY_MODE = 0o700
 
 
 class DatabaseCapabilityError(RuntimeError):
@@ -31,28 +34,84 @@ def check_sqlite_capabilities() -> None:
         probe.close()
 
 
+def _create_private_parents(parent: Path) -> None:
+    """Create missing database directories with owner-only access."""
+    missing: list[Path] = []
+    current = parent
+    while not current.exists():
+        missing.append(current)
+        if current.parent == current:
+            break
+        current = current.parent
+    for directory in reversed(missing):
+        try:
+            directory.mkdir(mode=_PRIVATE_DIRECTORY_MODE)
+        except FileExistsError:
+            if not directory.is_dir():
+                raise DatabaseCapabilityError("database parent path is not a directory")
+
+
+def _secure_regular_file(path: Path, *, create: bool) -> None:
+    """Reject symlinks/non-files and ensure an existing SQLite file is private."""
+    if path.is_symlink():
+        raise DatabaseCapabilityError("SQLite database and sidecar paths must not be symlinks")
+
+    if not path.exists() and create:
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags, _PRIVATE_FILE_MODE)
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
+
+    if not path.exists():
+        return
+    if path.is_symlink() or not path.is_file():
+        raise DatabaseCapabilityError("SQLite database and sidecar paths must be regular files")
+    try:
+        os.chmod(path, _PRIVATE_FILE_MODE)
+    except OSError as exc:
+        raise DatabaseCapabilityError("could not restrict SQLite file permissions") from exc
+
+
+def _secure_sqlite_paths(database_path: Path, *, create_database: bool = False) -> None:
+    _secure_regular_file(database_path, create=create_database)
+    for suffix in ("-wal", "-shm"):
+        _secure_regular_file(Path(f"{database_path}{suffix}"), create=False)
+
+
 def connect(database_path: str | Path, settings: Settings | None = None) -> sqlite3.Connection:
-    """Open one configured connection. Each request should own its connection."""
+    """Open one configured connection with owner-only database and sidecar files."""
     active = settings or Settings(database_path=Path(database_path))
     active.validate()
     is_memory = str(database_path) == ":memory:"
     path = Path(database_path)
     if not is_memory:
         path = path.expanduser()
-        path.resolve().parent.mkdir(parents=True, exist_ok=True)
+        parent = path.parent.resolve()
+        _create_private_parents(parent)
+        path = parent / path.name
+        _secure_sqlite_paths(path, create_database=True)
 
     connection = sqlite3.connect(
         ":memory:" if is_memory else str(path),
         timeout=active.busy_timeout_ms / 1000,
         isolation_level=None,
     )
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA recursive_triggers = ON")
-    connection.execute("PRAGMA secure_delete = ON")
-    connection.execute(f"PRAGMA busy_timeout = {active.busy_timeout_ms}")
-    connection.execute(f"PRAGMA cache_size = -{active.sqlite_cache_kib}")
-    connection.execute("PRAGMA mmap_size = 0")
-    if str(database_path) != ":memory:":
-        connection.execute("PRAGMA journal_mode = WAL")
-    return connection
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA recursive_triggers = ON")
+        connection.execute("PRAGMA secure_delete = ON")
+        connection.execute(f"PRAGMA busy_timeout = {active.busy_timeout_ms}")
+        connection.execute(f"PRAGMA cache_size = -{active.sqlite_cache_kib}")
+        connection.execute("PRAGMA mmap_size = 0")
+        if not is_memory:
+            connection.execute("PRAGMA journal_mode = WAL")
+            _secure_sqlite_paths(path)
+        return connection
+    except Exception:
+        connection.close()
+        raise
