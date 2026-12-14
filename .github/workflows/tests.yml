@@ -21,8 +21,8 @@ jobs:
         run: pytest -q
       - name: Diagnose import order
         run: |
+          ruff check --diff tests/test_evaluation.py || true
           ruff check --fix tests/test_evaluation.py
-          sed -n '1,14p' tests/test_evaluation.py
       - name: Check lint
         run: ruff check .
       - name: Check types
