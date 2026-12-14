@@ -320,12 +320,12 @@ def main() -> int:
 
         if args.command == "backup-verify":
             report = verify_backup(args.input)
-            print(json.dumps(asdict(report), indent=2))
+            print(json.dumps(_backup_report_payload(report), indent=2))
             return 0
 
         if args.command == "backup-restore":
             report = restore_backup(args.input, args.output)
-            print(json.dumps(asdict(report), indent=2))
+            print(json.dumps(_backup_report_payload(report), indent=2))
             return 0
 
         if args.command == "backup-prune":
