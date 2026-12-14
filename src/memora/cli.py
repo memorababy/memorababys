@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
-from memora.backup import BackupError, create_backup, prune_backups, restore_backup, verify_backup
+from memora.backup import BackupError, BackupReport, create_backup, prune_backups, restore_backup, verify_backup
 from memora.config import Settings
 from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
@@ -109,7 +109,7 @@ def _publish_new_file(temporary_path: Path, output_path: Path, *, conflict_error
     temporary_path.unlink()
 
 
-def _backup_report_payload(report) -> dict[str, object]:
+def _backup_report_payload(report: BackupReport) -> dict[str, object]:
     payload = asdict(report)
     payload["integrity"] = {
         "ok": report.integrity.ok,
