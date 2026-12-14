@@ -273,6 +273,67 @@ def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypa
 
 
 
+def test_cli_training_export_refuses_to_overwrite_existing_output(tmp_path, monkeypatch, capsys):
+    from memora.teacher_dataset import sign_teacher_dataset_record
+
+    reviewer_token = "private-reviewer-token-" + "r" * 40
+    monkeypatch.setenv(
+        "MEMORA_DATASET_REVIEWER_TOKENS",
+        json.dumps({"reviewer-one": reviewer_token}),
+    )
+    source_text = "Synthetic approved training example."
+    proposal = {
+        "schema_version": 1,
+        "example_id": "export-no-clobber-1",
+        "group_id": "export-no-clobber-group-1",
+        "split": "train",
+        "synthetic": True,
+        "source_text": source_text,
+        "source_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+        "teacher_id": "gpt-6",
+        "teacher_version": "proposal-v1",
+        "annotation_status": "proposed",
+        "review": None,
+        "extraction": {
+            "extractor_name": "gpt-6.teacher",
+            "extractor_version": "proposal-v1",
+            "entities": [],
+            "claims": [],
+        },
+    }
+    signed = sign_teacher_dataset_record(
+        proposal,
+        reviewer_id="reviewer-one",
+        reviewer_token=reviewer_token,
+        decision="accepted",
+    )
+    source_path = tmp_path / "reviewed.jsonl"
+    output_path = tmp_path / "train.jsonl"
+    source_path.write_text(json.dumps(signed) + chr(10), encoding="utf-8")
+    original_output = "preserve this previous export exactly"
+    output_path.write_text(original_output, encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-export",
+            "--input",
+            str(source_path),
+            "--output",
+            str(output_path),
+            "--split",
+            "train",
+        ],
+    )
+
+    assert main() == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "dataset_export_failed"
+    assert error["detail"] == "export_output_already_exists"
+    assert output_path.read_text(encoding="utf-8") == original_output
+
+
+
 def test_cli_review_refuses_to_overwrite_existing_output(tmp_path, monkeypatch, capsys):
     reviewer_token = "private-reviewer-token-" + "r" * 40
     monkeypatch.setenv(
