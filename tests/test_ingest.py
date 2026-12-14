@@ -145,3 +145,11 @@ def test_split_text_property_preserves_unicode_and_all_offsets(text, max_chars):
     if text:
         assert segments[0].start_char == 0
         assert segments[-1].end_char == len(text)
+
+
+
+def test_metadata_is_bounded_and_rejects_non_finite_json(database):
+    with pytest.raises(ValueError, match="64 KiB"):
+        ingest_text(database, Settings(), "Synthetic metadata test.", metadata={"payload": "x" * (64 * 1024)})
+    with pytest.raises(ValueError, match="JSON-compatible"):
+        ingest_text(database, Settings(), "Synthetic non-finite metadata test.", metadata={"number": float("nan")})

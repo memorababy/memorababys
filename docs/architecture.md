@@ -58,9 +58,9 @@ The `sources` table can contain sensitive names, external references and metadat
 
 ## Resource targets
 
-- Total MEMORA process peak RSS: at most 1,000 MB, including any future in-process model runtime, tokenizer, weights and inference buffers.
+- Total MEMORA process peak RSS: at most 1,000 MB, including any future in-process model runtime, tokenizer, weights and inference buffers. The synthetic pipeline benchmark reports observed RSS; acceptance must be repeated on the target laptop.
 - Milestone 1 foundation target: at most 200 MB, measured rather than assumed.
-- One server worker and at most four in-flight requests are initial constraints.
+- One server worker and at most four in-flight database requests per process are initial constraints. The API enforces this with a non-blocking admission semaphore and returns HTTP 503 with a stable capacity error when saturated.
 - OS memory and the caller's separate AI process are outside MEMORA's 1 GB accounting boundary.
 
 ## Milestones
@@ -70,6 +70,6 @@ The `sources` table can contain sensitive names, external references and metadat
 3. **Claims on ingest:** caller-supplied claims, attribution, conservative identity, origins and evidence. The initial implementation validates structured outputs supplied by a client; it does not infer them from text.
 4. **Retrieve:** lexical indexed search, entity-name lookup, bounded explicit-link expansion, rank fusion, evidence return and occurrence-time filters.
 5. **Redaction:** two-phase plan/approval, dependency-aware scrubbing, integrity verification and external hash-chained backup-ledger replay. Real data remains blocked until a separate privacy/operations review.
-6. **Measure and harden:** scale/quality benchmarks and release documentation.
+6. **Measure and harden:** bounded API concurrency, metadata/memory limits, synthetic load benchmarks, regression checks and release documentation.
 
 Only synthetic invented data may be used until the real-data gate is signed off.

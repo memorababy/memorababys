@@ -10,7 +10,7 @@ from memora.clock import FixedClock, utc_timestamp
 from memora.config import Settings
 from memora.ids import new_id
 from memora.startup import initialize
-from memora.storage.db import check_sqlite_capabilities
+from memora.storage.db import check_sqlite_capabilities, connect
 from memora.storage.integrity import check_database
 
 
@@ -239,3 +239,20 @@ def test_redaction_sqlite_trigger_rejects_self_approval(database):
     assert database.execute(
         "SELECT status FROM redactions WHERE id='red_self_approval'"
     ).fetchone()[0] == "planned"
+
+
+
+def test_database_path_expands_home_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = Path("~/memora-home/db.sqlite3")
+    connection = connect(path, Settings())
+    connection.execute("SELECT 1")
+    connection.close()
+    assert (tmp_path / "memora-home" / "db.sqlite3").exists()
+
+
+def test_settings_enforce_memory_and_text_caps():
+    with pytest.raises(ValueError, match="sqlite_cache_kib"):
+        Settings(sqlite_cache_kib=256 * 1024 + 1).validate()
+    with pytest.raises(ValueError, match="max_text_chars"):
+        Settings(max_text_chars=100_001).validate()

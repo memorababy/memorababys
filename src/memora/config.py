@@ -24,14 +24,14 @@ class Settings:
     synthetic_only: bool = True
 
     def validate(self) -> None:
-        if self.busy_timeout_ms < 0:
-            raise ValueError("busy_timeout_ms must be non-negative")
-        if self.sqlite_cache_kib <= 0:
-            raise ValueError("sqlite_cache_kib must be positive")
+        if self.busy_timeout_ms < 0 or self.busy_timeout_ms > 60_000:
+            raise ValueError("busy_timeout_ms must be between 0 and 60000")
+        if self.sqlite_cache_kib <= 0 or self.sqlite_cache_kib > 256 * 1024:
+            raise ValueError("sqlite_cache_kib must be between 1 KiB and 256 MiB")
         if self.max_in_flight < 1 or self.max_in_flight > 4:
             raise ValueError("max_in_flight must be between 1 and 4")
-        if self.max_text_chars < 1:
-            raise ValueError("max_text_chars must be positive")
+        if self.max_text_chars < 1 or self.max_text_chars > 100_000:
+            raise ValueError("max_text_chars must be between 1 and 100000")
         if self.backup_retention_days < 1:
             raise ValueError("backup_retention_days must be positive")
         if not self.namespace.strip():

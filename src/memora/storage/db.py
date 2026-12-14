@@ -35,12 +35,14 @@ def connect(database_path: str | Path, settings: Settings | None = None) -> sqli
     """Open one configured connection. Each request should own its connection."""
     active = settings or Settings(database_path=Path(database_path))
     active.validate()
+    is_memory = str(database_path) == ":memory:"
     path = Path(database_path)
-    if str(database_path) != ":memory:":
-        path.expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+    if not is_memory:
+        path = path.expanduser()
+        path.resolve().parent.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(
-        str(database_path),
+        ":memory:" if is_memory else str(path),
         timeout=active.busy_timeout_ms / 1000,
         isolation_level=None,
     )

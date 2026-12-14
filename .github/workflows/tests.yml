@@ -23,3 +23,5 @@ jobs:
         run: ruff check .
       - name: Check types
         run: mypy src/memora
+      - name: Run synthetic pipeline benchmark smoke
+        run: python benchmarks/bench_pipeline.py --episodes 40 --queries 5

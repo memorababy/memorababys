@@ -172,3 +172,34 @@ def test_api_redaction_requires_a_plan_and_approval(tmp_path):
         assert executed.status_code == 200
         assert executed.json()["status"] == "completed"
         assert client.get(f"/v1/episodes/{episode_id}").status_code == 404
+
+
+def test_api_enforces_maximum_in_flight_connections(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    settings = Settings(
+        database_path=tmp_path / "capacity.sqlite3",
+        namespace="capacity-test",
+        max_in_flight=1,
+    )
+    original_connect = __import__("memora.api.app", fromlist=["connect"]).connect
+    entered = Event()
+    release = Event()
+
+    def blocked_connect(database_path, active_settings):
+        entered.set()
+        if not release.wait(timeout=5):
+            raise RuntimeError("test connection wait timed out")
+        return original_connect(database_path, active_settings)
+
+    monkeypatch.setattr("memora.api.app.connect", blocked_connect)
+    with TestClient(create_app(settings)) as client:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            first = executor.submit(client.get, "/health")
+            assert entered.wait(timeout=2)
+            second = client.get("/health")
+            assert second.status_code == 503
+            assert second.json()["detail"] == {"code": "capacity_exceeded"}
+            release.set()
+            assert first.result(timeout=5).status_code == 200
