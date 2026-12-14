@@ -33,7 +33,6 @@ class IngestRequest(BaseModel):
     source_name: str | None = Field(default=None, max_length=512)
     source_reliability: Literal["unknown", "low", "medium", "high"] = "unknown"
     origin_external_ref: str | None = Field(default=None, max_length=512)
-    caller_id: str = Field(default="api_client", min_length=1, max_length=128)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
     occurred_at: AwareDatetime | None = None
     language: str | None = Field(default=None, max_length=512)
@@ -141,17 +140,19 @@ def create_app(
 
     in_flight = BoundedSemaphore(active.max_in_flight)
 
-    def api_access_dependency(api_key: Annotated[str | None, Header(alias="X-Memora-API-Key")] = None) -> None:
+    def api_access_dependency(api_key: Annotated[str | None, Header(alias="X-Memora-API-Key")] = None) -> str:
         if not active.api_access_tokens:
             raise HTTPException(status_code=503, detail={"code": "api_auth_not_configured"})
-        if api_key is None or not active.accepts_api_token(api_key):
+        client_id = active.client_for_api_token(api_key) if api_key is not None else None
+        if client_id is None:
             raise HTTPException(
                 status_code=401,
                 detail={"code": "api_auth_required"},
                 headers={"WWW-Authenticate": "Memora"},
             )
+        return client_id
 
-    ApiAccess = Annotated[None, Depends(api_access_dependency)]
+    ApiAccess = Annotated[str, Depends(api_access_dependency)]
 
     def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
         if not in_flight.acquire(blocking=False):
@@ -184,7 +185,7 @@ def create_app(
         return {"status": "ok"}
 
     @app.post("/v1/ingest", response_model=IngestResponse, status_code=201)
-    def ingest_endpoint(request: IngestRequest, _api_access: ApiAccess, connection: ConnectionDependency) -> IngestResponse:
+    def ingest_endpoint(request: IngestRequest, _api_client_id: ApiAccess, connection: ConnectionDependency) -> IngestResponse:
         try:
             result = ingest_text(
                 connection,
@@ -195,7 +196,7 @@ def create_app(
                 source_name=request.source_name,
                 source_reliability=request.source_reliability,
                 origin_external_ref=request.origin_external_ref,
-                caller_id=request.caller_id,
+                caller_id=_api_client_id,
                 idempotency_key=request.idempotency_key,
                 occurred_at=request.occurred_at,
                 language=request.language,
