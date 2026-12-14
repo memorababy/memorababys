@@ -1,0 +1,824 @@
+"""Deterministic lexical and graph-assisted retrieval for MEMORA.
+
+Search scores are retrieval scores, not factual confidence or memory strength.
+Graph traversal follows only explicit identity/claim links and is strictly bounded.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from memora.config import Settings
+
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_RRF_K = 60
+_MAX_QUERY_CHARS = 2_000
+_MAX_QUERY_TERMS = 16
+_MAX_TERM_CHARS = 64
+_MAX_EXPANDED_ENTITIES = 100
+_MAX_EXPANDED_CLAIMS = 200
+_MAX_CLAIMS_PER_ENTITY = 40
+_MAX_LINKS_PER_CLAIM = 40
+_MAX_EVIDENCE_PER_CLAIM = 5
+_MAX_SEGMENTS_PER_EPISODE = 3
+_MAX_EXCERPT_CHARS = 3_000
+_MAX_DIRECT_CANDIDATES = 200
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentMatch:
+    index: int
+    start_char: int
+    end_char: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class AttributionMatch:
+    position: int
+    entity_id: str | None
+    entity_name: str | None
+    act: str
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceMatch:
+    evidence_id: str
+    episode_id: str
+    occurred_at: str | None
+    recorded_at: str
+    quote: str
+    start_char: int
+    end_char: int
+    mode: str
+    hedged: bool
+    source_reliability: str
+    extraction_confidence: float
+    time_notes: dict[str, Any] | None
+    source_id: str
+    source_kind: str
+    source_name: str | None
+    origin_id: str
+    origin_independence: str | None
+    origin_independence_decided_by: str | None
+    origin_independence_basis: str | None
+    attributions: tuple[AttributionMatch, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimMatch:
+    claim_id: str
+    retrieval_score: float
+    rank_sources: tuple[str, ...]
+    graph_hops: int
+    subject_id: str
+    subject_name: str | None
+    predicate_id: str
+    predicate_label: str
+    object_entity_id: str | None
+    object_entity_name: str | None
+    object_value: Any
+    polarity: str
+    valid_from: str | None
+    valid_from_precision: str | None
+    valid_to: str | None
+    valid_to_precision: str | None
+    evidence: tuple[EvidenceMatch, ...]
+    evidence_truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeMatch:
+    episode_id: str
+    retrieval_score: float
+    rank_sources: tuple[str, ...]
+    graph_hops: int
+    occurred_at: str | None
+    ingested_at: str
+    language: str | None
+    text_excerpt: str
+    excerpt_kind: str
+    matched_segments: tuple[SegmentMatch, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class EntityMatch:
+    entity_id: str
+    name: str | None
+    entity_type: str
+    retrieval_score: float
+    rank_sources: tuple[str, ...]
+    graph_hops: int
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalResult:
+    query: str
+    query_tokens: tuple[str, ...]
+    max_hops: int
+    episodes: tuple[EpisodeMatch, ...]
+    claims: tuple[ClaimMatch, ...]
+    entities: tuple[EntityMatch, ...]
+    expansion_truncated: bool
+
+
+def _fts_expression(query: str) -> tuple[str, tuple[str, ...]]:
+    if not isinstance(query, str) or len(query) > _MAX_QUERY_CHARS:
+        raise ValueError("query must be a string of at most 2000 characters")
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for raw in _TOKEN_RE.findall(query):
+        token = raw.casefold()
+        if not token or len(token) > _MAX_TERM_CHARS or token in seen:
+            continue
+        seen.add(token)
+        tokens.append(token)
+        if len(tokens) >= _MAX_QUERY_TERMS:
+            break
+    if not tokens:
+        raise ValueError("query must contain at least one searchable word")
+    # All tokens are extracted from Unicode word characters. Quoting each token
+    # makes FTS operators and punctuation in the original query inert.
+    expression = " OR ".join(f'"{token}"' for token in tokens)
+    return expression, tuple(tokens)
+
+
+def _utc_bound(value: datetime | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field_name} must include a timezone")
+    return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _rrf(rank: int) -> float:
+    return 1.0 / (_RRF_K + rank)
+
+
+def _append_channel(
+    channels: dict[str, set[str]],
+    item_id: str,
+    channel: str,
+) -> None:
+    channels.setdefault(item_id, set()).add(channel)
+
+
+def _add_candidate(
+    scores: dict[str, float],
+    channels: dict[str, set[str]],
+    hops: dict[str, int],
+    item_id: str,
+    score: float,
+    channel: str,
+    graph_hops: int,
+) -> None:
+    current = scores.get(item_id)
+    scores[item_id] = score if current is None else max(current, score)
+    _append_channel(channels, item_id, channel)
+    previous_hops = hops.get(item_id)
+    hops[item_id] = graph_hops if previous_hops is None else min(previous_hops, graph_hops)
+
+
+def _placeholders(values: Iterable[str]) -> tuple[str, tuple[str, ...]]:
+    items = tuple(dict.fromkeys(values))
+    return ",".join("?" for _ in items), items
+
+
+def _time_bounds(
+    occurred_after: datetime | None,
+    occurred_before: datetime | None,
+) -> tuple[str | None, str | None]:
+    after = _utc_bound(occurred_after, "occurred_after")
+    before = _utc_bound(occurred_before, "occurred_before")
+    if after is not None and before is not None and after > before:
+        raise ValueError("occurred_after must not be later than occurred_before")
+    return after, before
+
+
+def _episode_time_clause(after: str | None, before: str | None, alias: str = "ep") -> tuple[str, tuple[str, ...]]:
+    clauses: list[str] = []
+    parameters: list[str] = []
+    if after is not None:
+        clauses.append(f"{alias}.occurred_at >= ?")
+        parameters.append(after)
+    if before is not None:
+        clauses.append(f"{alias}.occurred_at <= ?")
+        parameters.append(before)
+    return (" AND " + " AND ".join(clauses) if clauses else ""), tuple(parameters)
+
+
+def _latest_entity_name(connection: sqlite3.Connection, entity_id: str, namespace: str) -> str | None:
+    row = connection.execute(
+        """SELECT n.name
+           FROM entity_names n
+           JOIN episodes ep ON ep.id = n.episode_id
+           WHERE n.entity_id = ? AND ep.namespace = ? AND ep.redaction_id IS NULL
+           ORDER BY ep.ingested_at DESC, n.id DESC
+           LIMIT 1""",
+        (entity_id, namespace),
+    ).fetchone()
+    return str(row["name"]) if row is not None else None
+
+
+def _claim_endpoints(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    claim_ids: Iterable[str],
+) -> dict[str, tuple[str, ...]]:
+    placeholders, ids = _placeholders(claim_ids)
+    if not ids:
+        return {}
+    rows = connection.execute(
+        f"""SELECT id, subject_id, object_entity_id
+            FROM claims
+            WHERE namespace = ? AND id IN ({placeholders})""",
+        (settings.namespace, *ids),
+    ).fetchall()
+    result: dict[str, tuple[str, ...]] = {}
+    for row in rows:
+        endpoints = [str(row["subject_id"])]
+        if row["object_entity_id"] is not None:
+            endpoints.append(str(row["object_entity_id"]))
+        result[str(row["id"])] = tuple(dict.fromkeys(endpoints))
+    return result
+
+
+def _expand_same_as(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    entity_id: str,
+) -> tuple[str, ...]:
+    rows = connection.execute(
+        """SELECT CASE WHEN link.entity_a = ? THEN link.entity_b ELSE link.entity_a END AS other_id
+           FROM entity_links link
+           JOIN entities left_entity ON left_entity.id = link.entity_a
+           JOIN entities right_entity ON right_entity.id = link.entity_b
+           WHERE link.kind = 'same_as'
+             AND (link.entity_a = ? OR link.entity_b = ?)
+             AND left_entity.namespace = ? AND right_entity.namespace = ?
+           ORDER BY link.created_at DESC, link.id DESC
+           LIMIT 100""",
+        (entity_id, entity_id, entity_id, settings.namespace, settings.namespace),
+    ).fetchall()
+    return tuple(str(row["other_id"]) for row in rows)
+
+
+def _expand_entity_claims(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    entity_id: str,
+) -> tuple[str, ...]:
+    rows = connection.execute(
+        """SELECT id
+           FROM claims
+           WHERE namespace = ? AND (subject_id = ? OR object_entity_id = ?)
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?""",
+        (settings.namespace, entity_id, entity_id, _MAX_CLAIMS_PER_ENTITY),
+    ).fetchall()
+    return tuple(str(row["id"]) for row in rows)
+
+
+def _expand_claim_links(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    claim_id: str,
+) -> tuple[str, ...]:
+    rows = connection.execute(
+        """SELECT CASE WHEN link.from_claim_id = ? THEN link.to_claim_id ELSE link.from_claim_id END AS other_id
+           FROM claim_links link
+           JOIN claims from_claim ON from_claim.id = link.from_claim_id
+           JOIN claims to_claim ON to_claim.id = link.to_claim_id
+           WHERE (link.from_claim_id = ? OR link.to_claim_id = ?)
+             AND from_claim.namespace = ? AND to_claim.namespace = ?
+           ORDER BY link.created_at DESC, link.id DESC
+           LIMIT ?""",
+        (claim_id, claim_id, claim_id, settings.namespace, settings.namespace, _MAX_LINKS_PER_CLAIM),
+    ).fetchall()
+    return tuple(str(row["other_id"]) for row in rows)
+
+
+def _load_entity_matches(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    scores: dict[str, float],
+    channels: dict[str, set[str]],
+    hops: dict[str, int],
+    limit: int,
+) -> tuple[EntityMatch, ...]:
+    entity_ids = sorted(scores, key=lambda item: (-scores[item], item))[:limit]
+    placeholders, ids = _placeholders(entity_ids)
+    if not ids:
+        return ()
+    rows = connection.execute(
+        f"""SELECT id, type
+            FROM entities
+            WHERE namespace = ? AND id IN ({placeholders})""",
+        (settings.namespace, *ids),
+    ).fetchall()
+    found = {
+        str(row["id"]): (str(row["type"]), _latest_entity_name(connection, str(row["id"]), settings.namespace))
+        for row in rows
+    }
+    results = [
+        EntityMatch(
+            entity_id=entity_id,
+            name=found[entity_id][1],
+            entity_type=found[entity_id][0],
+            retrieval_score=scores[entity_id],
+            rank_sources=tuple(sorted(channels.get(entity_id, set()))),
+            graph_hops=hops.get(entity_id, 0),
+        )
+        for entity_id in entity_ids
+        if entity_id in found
+    ]
+    return tuple(results)
+
+
+def _load_claim_matches(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    claim_scores: dict[str, float],
+    claim_channels: dict[str, set[str]],
+    claim_hops: dict[str, int],
+    limit: int,
+    after: str | None,
+    before: str | None,
+) -> tuple[tuple[ClaimMatch, ...], dict[str, tuple[str, ...]], dict[str, float]]:
+    ordered_ids = sorted(claim_scores, key=lambda item: (-claim_scores[item], item))[:limit]
+    placeholders, ids = _placeholders(ordered_ids)
+    if not ids:
+        return (), {}, {}
+
+    rows = connection.execute(
+        f"""SELECT c.id, c.subject_id, c.predicate_id, c.object_entity_id,
+                   c.object_literal_json, c.polarity, c.valid_from,
+                   c.valid_from_precision, c.valid_to, c.valid_to_precision,
+                   p.label AS predicate_label,
+                   (SELECT n.name
+                    FROM entity_names n JOIN episodes name_ep ON name_ep.id = n.episode_id
+                    WHERE n.entity_id = c.subject_id AND name_ep.namespace = c.namespace
+                      AND name_ep.redaction_id IS NULL
+                    ORDER BY name_ep.ingested_at DESC, n.id DESC LIMIT 1) AS subject_name,
+                   (SELECT n.name
+                    FROM entity_names n JOIN episodes name_ep ON name_ep.id = n.episode_id
+                    WHERE n.entity_id = c.object_entity_id AND name_ep.namespace = c.namespace
+                      AND name_ep.redaction_id IS NULL
+                    ORDER BY name_ep.ingested_at DESC, n.id DESC LIMIT 1) AS object_entity_name
+            FROM claims c
+            JOIN predicates p ON p.id = c.predicate_id
+            WHERE c.namespace = ? AND c.id IN ({placeholders})""",
+        (settings.namespace, *ids),
+    ).fetchall()
+
+    time_clause, time_params = _episode_time_clause(after, before)
+    results: list[ClaimMatch] = []
+    evidence_episode_scores: dict[str, float] = {}
+
+    for row in rows:
+        claim_id = str(row["id"])
+        evidence_rows = connection.execute(
+            f"""SELECT ce.id, ce.episode_id, ce.start_char, ce.end_char, ce.quote,
+                       ce.mode, ce.hedged, ce.source_reliability, ce.extraction_confidence,
+                       ce.time_notes_json, ce.recorded_at,
+                       ep.occurred_at, ep.source_id, ep.origin_id, ep.ingested_at,
+                       s.kind AS source_kind, s.name AS source_name,
+                       coi.independence AS origin_independence,
+                       coi.decided_by AS origin_independence_decided_by,
+                       coi.basis AS origin_independence_basis
+                FROM claim_evidence ce
+                JOIN episodes ep ON ep.id = ce.episode_id
+                JOIN sources s ON s.id = ep.source_id
+                JOIN origins o ON o.id = ep.origin_id
+                LEFT JOIN current_origin_independence coi ON coi.origin_id = o.id
+                WHERE ce.claim_id = ? AND ep.namespace = ? AND ep.content IS NOT NULL
+                  AND ep.redaction_id IS NULL AND s.redaction_id IS NULL AND o.redaction_id IS NULL
+                  {time_clause}
+                ORDER BY ce.recorded_at DESC, ce.id DESC
+                LIMIT ?""",
+            (claim_id, settings.namespace, *time_params, _MAX_EVIDENCE_PER_CLAIM + 1),
+        ).fetchall()
+        if not evidence_rows:
+            continue
+
+        evidence: list[EvidenceMatch] = []
+        for evidence_row in evidence_rows[:_MAX_EVIDENCE_PER_CLAIM]:
+            evidence_id = str(evidence_row["id"])
+            attribution_rows = connection.execute(
+                """SELECT a.position, a.entity_id, a.act,
+                          (SELECT n.name
+                           FROM entity_names n
+                           JOIN episodes name_ep ON name_ep.id = n.episode_id
+                           WHERE n.entity_id = a.entity_id
+                             AND name_ep.namespace = ?
+                             AND name_ep.redaction_id IS NULL
+                           ORDER BY name_ep.ingested_at DESC, n.id DESC LIMIT 1) AS entity_name
+                   FROM evidence_attributions a
+                   WHERE a.evidence_id = ?
+                   ORDER BY a.position""",
+                (settings.namespace, evidence_id),
+            ).fetchall()
+            attributions = tuple(
+                AttributionMatch(
+                    position=int(item["position"]),
+                    entity_id=str(item["entity_id"]) if item["entity_id"] is not None else None,
+                    entity_name=str(item["entity_name"]) if item["entity_name"] is not None else None,
+                    act=str(item["act"]),
+                )
+                for item in attribution_rows
+            )
+            notes = (
+                json.loads(str(evidence_row["time_notes_json"]))
+                if evidence_row["time_notes_json"] is not None
+                else None
+            )
+            episode_id = str(evidence_row["episode_id"])
+            evidence_episode_scores[episode_id] = max(
+                evidence_episode_scores.get(episode_id, 0.0),
+                claim_scores[claim_id] * 0.65,
+            )
+            evidence.append(
+                EvidenceMatch(
+                    evidence_id=evidence_id,
+                    episode_id=episode_id,
+                    occurred_at=str(evidence_row["occurred_at"]) if evidence_row["occurred_at"] is not None else None,
+                    recorded_at=str(evidence_row["recorded_at"]),
+                    quote=str(evidence_row["quote"]),
+                    start_char=int(evidence_row["start_char"]),
+                    end_char=int(evidence_row["end_char"]),
+                    mode=str(evidence_row["mode"]),
+                    hedged=bool(evidence_row["hedged"]),
+                    source_reliability=str(evidence_row["source_reliability"]),
+                    extraction_confidence=float(evidence_row["extraction_confidence"]),
+                    time_notes=notes,
+                    source_id=str(evidence_row["source_id"]),
+                    source_kind=str(evidence_row["source_kind"]),
+                    source_name=str(evidence_row["source_name"]) if evidence_row["source_name"] is not None else None,
+                    origin_id=str(evidence_row["origin_id"]),
+                    origin_independence=str(evidence_row["origin_independence"]) if evidence_row["origin_independence"] is not None else None,
+                    origin_independence_decided_by=(
+                        str(evidence_row["origin_independence_decided_by"])
+                        if evidence_row["origin_independence_decided_by"] is not None else None
+                    ),
+                    origin_independence_basis=(
+                        str(evidence_row["origin_independence_basis"])
+                        if evidence_row["origin_independence_basis"] is not None else None
+                    ),
+                    attributions=attributions,
+                )
+            )
+
+        try:
+            object_value = (
+                json.loads(str(row["object_literal_json"]))
+                if row["object_literal_json"] is not None
+                else None
+            )
+        except json.JSONDecodeError:
+            object_value = None
+
+        results.append(
+            ClaimMatch(
+                claim_id=claim_id,
+                retrieval_score=claim_scores[claim_id],
+                rank_sources=tuple(sorted(claim_channels.get(claim_id, set()))),
+                graph_hops=claim_hops.get(claim_id, 0),
+                subject_id=str(row["subject_id"]),
+                subject_name=str(row["subject_name"]) if row["subject_name"] is not None else None,
+                predicate_id=str(row["predicate_id"]),
+                predicate_label=str(row["predicate_label"]),
+                object_entity_id=str(row["object_entity_id"]) if row["object_entity_id"] is not None else None,
+                object_entity_name=(
+                    str(row["object_entity_name"]) if row["object_entity_name"] is not None else None
+                ),
+                object_value=object_value,
+                polarity=str(row["polarity"]),
+                valid_from=str(row["valid_from"]) if row["valid_from"] is not None else None,
+                valid_from_precision=(
+                    str(row["valid_from_precision"]) if row["valid_from_precision"] is not None else None
+                ),
+                valid_to=str(row["valid_to"]) if row["valid_to"] is not None else None,
+                valid_to_precision=(
+                    str(row["valid_to_precision"]) if row["valid_to_precision"] is not None else None
+                ),
+                evidence=tuple(evidence),
+                evidence_truncated=len(evidence_rows) > _MAX_EVIDENCE_PER_CLAIM,
+            )
+        )
+    return tuple(results), {}, evidence_episode_scores
+
+
+def retrieve_text(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    query: str,
+    *,
+    limit: int = 10,
+    max_hops: int = 1,
+    occurred_after: datetime | None = None,
+    occurred_before: datetime | None = None,
+) -> RetrievalResult:
+    """Search text, claims and entity names; expand only explicitly stored graph links.
+
+    FTS5 provides lexical search, not semantic similarity. Query tokens are safely
+    converted into quoted FTS terms. Graph expansion is bounded to two hops and
+    every lookup remains inside the active namespace.
+    """
+    settings.validate()
+    if not 1 <= limit <= 50:
+        raise ValueError("limit must be between 1 and 50")
+    if not 0 <= max_hops <= 2:
+        raise ValueError("max_hops must be between 0 and 2")
+    fts_expression, query_tokens = _fts_expression(query)
+    after, before = _time_bounds(occurred_after, occurred_before)
+    candidate_limit = min(_MAX_DIRECT_CANDIDATES, max(20, limit * 4))
+    episode_time_clause, episode_time_params = _episode_time_clause(after, before)
+
+    # Channel 1: original episode segments.
+    segment_rows = connection.execute(
+        f"""SELECT f.segment_id, s.episode_id, s.idx, s.start_char, s.end_char, s.text
+            FROM segments_fts f
+            JOIN segments s ON s.id = f.segment_id
+            JOIN episodes ep ON ep.id = s.episode_id
+            WHERE segments_fts MATCH ? AND f.namespace = ? AND ep.namespace = ?
+              AND ep.content IS NOT NULL AND ep.redaction_id IS NULL
+              {episode_time_clause}
+            ORDER BY bm25(segments_fts), s.episode_id, s.idx
+            LIMIT ?""",
+        (fts_expression, settings.namespace, settings.namespace, *episode_time_params, candidate_limit * 5),
+    ).fetchall()
+
+    episode_scores: dict[str, float] = {}
+    episode_channels: dict[str, set[str]] = {}
+    episode_hops: dict[str, int] = {}
+    episode_segments: dict[str, list[SegmentMatch]] = {}
+    next_episode_rank = 0
+    for row in segment_rows:
+        episode_id = str(row["episode_id"])
+        if episode_id not in episode_scores and len(episode_scores) >= candidate_limit:
+            continue
+        if episode_id not in episode_scores:
+            next_episode_rank += 1
+            episode_scores[episode_id] = _rrf(next_episode_rank)
+            episode_channels[episode_id] = {"segments_fts"}
+            episode_hops[episode_id] = 0
+            episode_segments[episode_id] = []
+        if len(episode_segments[episode_id]) < _MAX_SEGMENTS_PER_EPISODE:
+            episode_segments[episode_id].append(
+                SegmentMatch(
+                    index=int(row["idx"]),
+                    start_char=int(row["start_char"]),
+                    end_char=int(row["end_char"]),
+                    text=str(row["text"]),
+                )
+            )
+
+    # Channel 2: claims rendered from their structured subject/predicate/object.
+    direct_claim_rows = connection.execute(
+        """SELECT f.claim_id
+           FROM claims_fts f
+           JOIN claims c ON c.id = f.claim_id
+           WHERE claims_fts MATCH ? AND f.namespace = ? AND c.namespace = ?
+           ORDER BY bm25(claims_fts), f.claim_id
+           LIMIT ?""",
+        (fts_expression, settings.namespace, settings.namespace, candidate_limit),
+    ).fetchall()
+    claim_scores: dict[str, float] = {}
+    claim_channels: dict[str, set[str]] = {}
+    claim_hops: dict[str, int] = {}
+    direct_claim_ids: list[str] = []
+    for rank, row in enumerate(direct_claim_rows, start=1):
+        claim_id = str(row["claim_id"])
+        if claim_id in claim_scores:
+            continue
+        direct_claim_ids.append(claim_id)
+        _add_candidate(claim_scores, claim_channels, claim_hops, claim_id, _rrf(rank), "claims_fts", 0)
+
+    # Channel 3: entity names and aliases, maintained by migration triggers.
+    name_rows = connection.execute(
+        """SELECT f.entity_id
+           FROM entity_names_fts f
+           JOIN entity_names n ON n.rowid = f.rowid
+           JOIN entities e ON e.id = n.entity_id
+           JOIN episodes name_episode ON name_episode.id = n.episode_id
+           WHERE entity_names_fts MATCH ? AND f.namespace = ? AND e.namespace = ?
+             AND name_episode.namespace = ? AND name_episode.redaction_id IS NULL
+           ORDER BY bm25(entity_names_fts), f.rowid
+           LIMIT ?""",
+        (fts_expression, settings.namespace, settings.namespace, settings.namespace, candidate_limit),
+    ).fetchall()
+    entity_scores: dict[str, float] = {}
+    entity_channels: dict[str, set[str]] = {}
+    entity_hops: dict[str, int] = {}
+    for rank, row in enumerate(name_rows, start=1):
+        entity_id = str(row["entity_id"])
+        _add_candidate(entity_scores, entity_channels, entity_hops, entity_id, _rrf(rank), "entity_names_fts", 0)
+
+    # Mentions in matched episodes give the graph a deterministic bridge even
+    # when a caller-provided extractor did not index the name as an alias.
+    direct_episode_ids = tuple(episode_scores)
+    if direct_episode_ids:
+        placeholders, ids = _placeholders(direct_episode_ids)
+        mention_rows = connection.execute(
+            f"""SELECT DISTINCT m.entity_id
+                FROM mentions m
+                JOIN episodes ep ON ep.id = m.episode_id
+                JOIN entities ent ON ent.id = m.entity_id
+                WHERE m.episode_id IN ({placeholders})
+                  AND ep.namespace = ? AND ent.namespace = ?
+                  AND m.entity_id IS NOT NULL AND ep.redaction_id IS NULL
+                ORDER BY m.entity_id
+                LIMIT ?""",
+            (*ids, settings.namespace, settings.namespace, _MAX_EXPANDED_ENTITIES),
+        ).fetchall()
+        for row in mention_rows:
+            entity_id = str(row["entity_id"])
+            _add_candidate(
+                entity_scores, entity_channels, entity_hops, entity_id,
+                max(episode_scores.values()) * 0.5, "episode_mentions", 0,
+            )
+
+    # A directly matching claim also seeds both of its explicitly stored endpoints.
+    direct_endpoints = _claim_endpoints(connection, settings, direct_claim_ids)
+    for claim_id, endpoints in direct_endpoints.items():
+        for entity_id in endpoints:
+            _add_candidate(
+                entity_scores, entity_channels, entity_hops, entity_id,
+                claim_scores[claim_id] * 0.75,
+                "direct_claim_endpoint",
+                0,
+            )
+
+    # Bounded breadth-first expansion. Name similarity never creates an edge:
+    # only explicit same_as entity links and claim_links are followed.
+    frontier_entities = set(sorted(entity_scores, key=lambda item: (-entity_scores[item], item))[:_MAX_EXPANDED_ENTITIES])
+    frontier_claims = set(sorted(direct_claim_ids, key=lambda item: (-claim_scores[item], item))[:_MAX_EXPANDED_CLAIMS])
+    visited_entities = set(frontier_entities)
+    visited_claims = set(frontier_claims)
+    expansion_truncated = len(entity_scores) > _MAX_EXPANDED_ENTITIES
+
+    for hop in range(1, max_hops + 1):
+        next_entities: set[str] = set()
+        next_claims: set[str] = set()
+
+        for entity_id in sorted(frontier_entities):
+            base_score = entity_scores.get(entity_id, 0.0)
+            for linked_entity_id in _expand_same_as(connection, settings, entity_id):
+                if linked_entity_id in visited_entities:
+                    continue
+                if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
+                    expansion_truncated = True
+                    break
+                visited_entities.add(linked_entity_id)
+                next_entities.add(linked_entity_id)
+                _add_candidate(
+                    entity_scores, entity_channels, entity_hops,
+                    linked_entity_id, base_score * (0.55**hop), "explicit_same_as", hop,
+                )
+            for linked_claim_id in _expand_entity_claims(connection, settings, entity_id):
+                if linked_claim_id in visited_claims:
+                    continue
+                if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
+                    expansion_truncated = True
+                    break
+                visited_claims.add(linked_claim_id)
+                next_claims.add(linked_claim_id)
+                _add_candidate(
+                    claim_scores, claim_channels, claim_hops,
+                    linked_claim_id, base_score * (0.60**hop), "entity_claim_expansion", hop,
+                )
+            if expansion_truncated:
+                break
+
+        for claim_id in sorted(frontier_claims):
+            base_score = claim_scores.get(claim_id, 0.0)
+            for linked_claim_id in _expand_claim_links(connection, settings, claim_id):
+                if linked_claim_id in visited_claims:
+                    continue
+                if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
+                    expansion_truncated = True
+                    break
+                visited_claims.add(linked_claim_id)
+                next_claims.add(linked_claim_id)
+                _add_candidate(
+                    claim_scores, claim_channels, claim_hops,
+                    linked_claim_id, base_score * (0.60**hop), "explicit_claim_link", hop,
+                )
+            if expansion_truncated:
+                break
+
+        # Endpoints of newly discovered claims become the next BFS frontier.
+        endpoints_by_claim = _claim_endpoints(connection, settings, next_claims)
+        for endpoints in endpoints_by_claim.values():
+            for entity_id in endpoints:
+                if entity_id in visited_entities:
+                    continue
+                if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
+                    expansion_truncated = True
+                    break
+                visited_entities.add(entity_id)
+                next_entities.add(entity_id)
+                source_claim_score = max(
+                    (claim_scores.get(claim_id, 0.0) for claim_id in next_claims),
+                    default=0.0,
+                )
+                _add_candidate(
+                    entity_scores, entity_channels, entity_hops,
+                    entity_id, source_claim_score * 0.75, "expanded_claim_endpoint", hop,
+                )
+            if expansion_truncated:
+                break
+
+        frontier_entities = next_entities
+        frontier_claims = next_claims
+        if not frontier_entities and not frontier_claims:
+            break
+
+    claim_results, _unused_evidence_episode_map, evidence_episode_scores = _load_claim_matches(
+        connection, settings, claim_scores, claim_channels, claim_hops,
+        limit, after, before,
+    )
+
+    # Claims can point to episodes that were not themselves a lexical text hit.
+    # Add those episodes with a lower score and return exact quotes, not invented summaries.
+    for episode_id, score in evidence_episode_scores.items():
+        _add_candidate(
+            episode_scores, episode_channels, episode_hops,
+            episode_id, score, "claim_evidence", 0,
+        )
+
+    # Load only active, same-namespace episodes. If a time filter is present,
+    # unknown timestamps are excluded instead of being guessed into the range.
+    ordered_episode_ids = sorted(episode_scores, key=lambda item: (-episode_scores[item], item))[:candidate_limit]
+    episode_rows: dict[str, sqlite3.Row] = {}
+    if ordered_episode_ids:
+        placeholders, ids = _placeholders(ordered_episode_ids)
+        filter_unknown = " AND ep.occurred_at IS NOT NULL" if after is not None or before is not None else ""
+        rows = connection.execute(
+            f"""SELECT ep.id, ep.content, ep.occurred_at, ep.ingested_at, ep.language
+                FROM episodes ep
+                WHERE ep.namespace = ? AND ep.id IN ({placeholders})
+                  AND ep.content IS NOT NULL AND ep.redaction_id IS NULL
+                  {filter_unknown}{episode_time_clause}
+                ORDER BY ep.id""",
+            (settings.namespace, *ids, *episode_time_params),
+        ).fetchall()
+        episode_rows = {str(row["id"]): row for row in rows}
+
+    # Evidence excerpts are grouped per episode to make retrieval useful to the
+    # caller AI without returning an entire potentially large conversation.
+    evidence_quotes_by_episode: dict[str, list[str]] = defaultdict(list)
+    for claim in claim_results:
+        for evidence in claim.evidence:
+            quotes = evidence_quotes_by_episode[evidence.episode_id]
+            if evidence.quote not in quotes and len(quotes) < _MAX_SEGMENTS_PER_EPISODE:
+                quotes.append(evidence.quote)
+
+    episode_results: list[EpisodeMatch] = []
+    for episode_id in ordered_episode_ids:
+        row = episode_rows.get(episode_id)
+        if row is None:
+            continue
+        segments = tuple(episode_segments.get(episode_id, []))
+        if segments:
+            excerpt = " … ".join(segment.text for segment in segments)
+            excerpt_kind = "matched_segments"
+        else:
+            excerpt = " … ".join(evidence_quotes_by_episode.get(episode_id, []))
+            excerpt_kind = "claim_evidence"
+        if len(excerpt) > _MAX_EXCERPT_CHARS:
+            excerpt = excerpt[:_MAX_EXCERPT_CHARS]
+        episode_results.append(
+            EpisodeMatch(
+                episode_id=episode_id,
+                retrieval_score=episode_scores[episode_id],
+                rank_sources=tuple(sorted(episode_channels.get(episode_id, set()))),
+                graph_hops=episode_hops.get(episode_id, 0),
+                occurred_at=str(row["occurred_at"]) if row["occurred_at"] is not None else None,
+                ingested_at=str(row["ingested_at"]),
+                language=str(row["language"]) if row["language"] is not None else None,
+                text_excerpt=excerpt,
+                excerpt_kind=excerpt_kind,
+                matched_segments=segments,
+            )
+        )
+
+    entity_results = _load_entity_matches(
+        connection, settings, entity_scores, entity_channels, entity_hops, limit,
+    )
+
+    return RetrievalResult(
+        query=query,
+        query_tokens=query_tokens,
+        max_hops=max_hops,
+        episodes=tuple(episode_results[:limit]),
+        claims=tuple(claim_results[:limit]),
+        entities=entity_results,
+        expansion_truncated=expansion_truncated,
+    )

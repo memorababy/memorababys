@@ -18,7 +18,12 @@ def test_startup_applies_all_migrations_and_is_repeatable(tmp_path):
     db_path = tmp_path / "memora.sqlite3"
     first = initialize(db_path)
     second = initialize(db_path)
-    assert first.applied_migrations == ("0001_initial.sql", "0002_seed_predicates.sql", "0003_extraction_payload_hash.sql")
+    assert first.applied_migrations == (
+        "0001_initial.sql",
+        "0002_seed_predicates.sql",
+        "0003_extraction_payload_hash.sql",
+        "0004_entity_name_search.sql",
+    )
     assert second.applied_migrations == ()
     assert first.integrity.ok and second.integrity.ok
 
@@ -38,7 +43,7 @@ def test_migrations_create_expected_tables_and_predicates(database):
         "sources", "origins", "origin_decisions", "current_origin_independence",
         "episodes", "segments", "entities", "entity_names", "entity_identifiers",
         "claims", "claim_evidence", "evidence_attributions", "claim_links",
-        "redactions", "redaction_items", "approved_removals", "schema_migrations",
+        "redactions", "redaction_items", "approved_removals", "schema_migrations", "entity_names_fts",
     }
     assert required <= tables
     predicates = {row[0] for row in database.execute("SELECT id FROM predicates")}
