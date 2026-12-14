@@ -104,7 +104,7 @@ def build_extraction_prompt(text: str) -> str:
     )
 
 
-def _normalise_provider_payload(output: ProviderOutput) -> ExtractionPayload:
+def normalize_provider_output(output: ProviderOutput) -> ExtractionPayload:
     if not isinstance(output.extractor_name, str) or not _PROVIDER_ID.fullmatch(output.extractor_name):
         raise ExtractionProviderError("invalid_extractor_name")
     if (
@@ -187,7 +187,7 @@ def run_provider_extraction(
 
     if not isinstance(output, ProviderOutput):
         raise ExtractionProviderError("provider_returned_invalid_result")
-    payload = _normalise_provider_payload(output)
+    payload = normalize_provider_output(output)
     try:
         extraction = store_extraction(connection, settings, episode_id, payload)
     except ValueError as exc:

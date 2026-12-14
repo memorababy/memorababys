@@ -72,5 +72,6 @@ The `sources` table can contain sensitive names, external references and metadat
 5. **Redaction:** two-phase plan/approval, dependency-aware scrubbing, integrity verification and external hash-chained backup-ledger replay. Real data remains blocked until a separate privacy/operations review.
 6. **Measure and harden:** bounded API concurrency, metadata/memory limits, synthetic load benchmarks, regression checks and release documentation.
 7. **External extractor adapter:** provider-neutral model contract, exact-span validation, per-instance cooldown pool and configurable provider injection. Neural model selection/training remains separate.
+8. **Evaluate / distill:** synthetic gold set, extraction metrics, teacher-output validation, and a compact-student evaluation harness before selecting model weights.
 
 Only synthetic invented data may be used until the real-data gate is signed off.
