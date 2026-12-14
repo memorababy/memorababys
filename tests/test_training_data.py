@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import pathlib
 
 from memora.training_data import (
     export_approved_training_jsonl,
@@ -10,7 +10,7 @@ from memora.training_data import (
 )
 
 
-DATASET_PATH = Path(__file__).parents[1] / "datasets" / "synthetic" / "seed.jsonl"
+DATASET_PATH = pathlib.Path(__file__).parents[1] / "datasets" / "synthetic" / "seed.jsonl"
 
 
 def _read_seed() -> list[dict]:
@@ -184,3 +184,9 @@ def test_cli_validates_and_exports_only_approved_records(tmp_path, capsys):
     assert result["training_eligible_records"] == 1
     assert result["exported_records"] == 1
     assert len(output_path.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_empty_dataset_is_rejected():
+    report = validate_training_jsonl("")
+    assert not report.ok
+    assert {issue.code for issue in report.issues} == {"empty_dataset"}
