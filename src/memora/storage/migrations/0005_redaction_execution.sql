@@ -99,10 +99,5 @@ DROP TRIGGER entity_names_fts_delete;
 CREATE TRIGGER entity_names_fts_delete
 AFTER DELETE ON entity_names
 BEGIN
-  INSERT INTO entity_names_fts (
-    entity_names_fts, rowid, name, entity_id, episode_id, namespace
-  ) VALUES (
-    'delete', OLD.rowid, OLD.name, OLD.entity_id, OLD.episode_id,
-    (SELECT namespace FROM entities WHERE id = OLD.entity_id)
-  );
+  DELETE FROM entity_names_fts WHERE rowid = OLD.rowid;
 END;
