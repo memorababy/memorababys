@@ -118,7 +118,8 @@ def main() -> int:
             for record in records:
                 if record["annotation_status"] != "proposed":
                     continue
-                print(f"\\nEXAMPLE: {record['example_id']} | split={record['split']} | teacher={record['teacher_id']}")
+                print()
+                print(f"EXAMPLE: {record['example_id']} | split={record['split']} | teacher={record['teacher_id']}")
                 print("SOURCE TEXT:")
                 print(record["source_text"])
                 print("PROPOSED EXTRACTION:")
@@ -140,7 +141,7 @@ def main() -> int:
                 reviewed += 1
 
             output_content = "".join(
-                json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\\n"
+                json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
                 for record in records
             )
             report = validate_teacher_dataset_jsonl(output_content, tokens)
