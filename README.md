@@ -6,16 +6,16 @@
 
 The **Milestone 1 foundation** has been merged into `main`.
 
-The first part of **Milestone 2: Store text** is being developed on a separate branch. It adds:
+Milestone 2 has been merged: synthetic text can be stored and read back. The first part of **Milestone 3: Claims on ingest** is being developed on a separate branch. It adds:
 
 - A deterministic text-ingest library function.
 - Exact, contiguous text segments with character offsets.
 - SHA-256 content and idempotency-key hashes.
-- A queued extraction-run record (no extraction model is included yet).
+- A queued extraction-run record for future model or caller output.
 - Initial HTTP routes for ingesting and reading back synthetic episodes.
 - Tests for transaction safety, idempotency, namespace isolation and exact text preservation.
 
-This does **not** yet understand arbitrary text, extract facts or relationships, perform relevance-ranked retrieval, generate embeddings, or use a neural model.
+The claims endpoint accepts structured extraction supplied by the caller and validates evidence offsets, attribution chains and entity references. It does **not** understand arbitrary text by itself, rank retrieval results, generate embeddings or include a neural model.
 
 ## Requirements
 
@@ -64,6 +64,7 @@ The initial routes are:
 - `GET /health` — database integrity status.
 - `POST /v1/ingest` — store one synthetic text episode.
 - `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
+- `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
 
 ## Safety during development
 

@@ -66,7 +66,7 @@ The `sources` table can contain sensitive names, external references and metadat
 
 1. **Foundation:** skeleton, config, IDs, clock, guarded migrations, startup/integrity checks and an initial RAM baseline.
 2. **Store text:** episode ingestion, segmentation, idempotency, queued extraction runs and initial API routes.
-3. **Claims on ingest:** caller-supplied claims, attribution, conservative identity, origins and evidence.
+3. **Claims on ingest:** caller-supplied claims, attribution, conservative identity, origins and evidence. The initial implementation validates structured outputs supplied by a client; it does not infer them from text.
 4. **Retrieve:** indexed search, link expansion, rank fusion, assessment and time filters.
 5. **Redaction:** plan, review, execute, physical scrubbing and backup-ledger replay.
 6. **Measure and harden:** scale/quality benchmarks and release documentation.

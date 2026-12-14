@@ -4,10 +4,11 @@ from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from memora.config import Settings
+from memora.claims import ExtractionPayload, store_extraction
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
 from memora.startup import initialize
 from memora.storage.db import connect
@@ -28,6 +29,12 @@ class IngestRequest(BaseModel):
     occurred_at: AwareDatetime | None = None
     language: str | None = Field(default=None, max_length=512)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExtractionResponse(BaseModel):
+    extraction_run_id: str
+    created: bool
+    stats: dict[str, Any]
 
 
 class IngestResponse(BaseModel):
