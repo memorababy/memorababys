@@ -322,6 +322,7 @@ def test_training_export_includes_only_signed_accepted_records_for_requested_spl
     assert train_rows[0]["split"] == "train"
     assert train_rows[0]["input_text"] == '🧠 Ada said, "I like pears."'
     assert train_rows[0]["target"]["claims"][0]["object_value"] == "likes pears"
+    assert set(train_rows[0]["target"]) == {"entities", "claims"}
     assert "review" not in train_rows[0]
     assert "signature" not in train_export
 
