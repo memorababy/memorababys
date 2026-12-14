@@ -809,8 +809,8 @@ def write_redaction_ledger(
 ) -> int:
     """Write a privacy-minimized JSONL ledger and return the number of entries."""
     text = export_redaction_ledger(connection, settings)
-    path = Path(destination)
-    resolved_destination = path.expanduser().resolve()
+    path = Path(destination).expanduser()
+    resolved_destination = path.resolve()
     database_path = settings.database_path.expanduser().resolve()
     protected_paths = {
         database_path,
@@ -881,9 +881,15 @@ def replay_redaction_ledger(
             raise RedactionError("ledger contains a duplicate redaction ID")
         if entry["namespace_sha256"] != hashlib.sha256(settings.namespace.encode("utf-8")).hexdigest():
             raise RedactionError("ledger namespace does not match the active namespace")
-        if entry["target_kind"] not in {"episode", "source", "origin", "entity"}:
+        if (
+            not isinstance(entry["target_kind"], str)
+            or entry["target_kind"] not in {"episode", "source", "origin", "entity"}
+        ):
             raise RedactionError("ledger contains an unsupported target kind")
-        if entry["reason_code"] not in {"subject_request", "entered_in_error", "legal", "retention"}:
+        if (
+            not isinstance(entry["reason_code"], str)
+            or entry["reason_code"] not in {"subject_request", "entered_in_error", "legal", "retention"}
+        ):
             raise RedactionError("ledger contains an unsupported reason code")
         if (
             not isinstance(entry["target_id"], str)
@@ -939,21 +945,31 @@ def replay_redaction_ledger(
     for entry in records:
         redaction_id = str(entry["redaction_id"])
         existing = connection.execute(
-            "SELECT status, plan_sha256 FROM redactions WHERE id = ? AND namespace = ?",
+            "SELECT 1 FROM redactions WHERE id = ? AND namespace = ?",
             (redaction_id, settings.namespace),
         ).fetchone()
         if existing is not None:
             existing_detail = connection.execute(
-                """SELECT status, target_kind, target_id, reason_code, replay_of_entry_sha256
+                """SELECT status, target_kind, target_id, target_ids_json, reason_code,
+                          plan_sha256, replay_of_entry_sha256
                    FROM redactions WHERE id = ? AND namespace = ?""",
                 (redaction_id, settings.namespace),
             ).fetchone()
+            existing_targets = json.loads(str(existing_detail["target_ids_json"]))
+            is_original_entry = (
+                existing_detail["replay_of_entry_sha256"] is None
+                and str(existing_detail["plan_sha256"]) == str(entry["plan_sha256"])
+            )
+            is_replayed_entry = (
+                existing_detail["replay_of_entry_sha256"] == entry["entry_sha256"]
+            )
             if (
                 str(existing_detail["status"]) == "completed"
                 and str(existing_detail["target_kind"]) == str(entry["target_kind"])
                 and str(existing_detail["target_id"]) == str(entry["target_id"])
+                and existing_targets == entry["target_ids"]
                 and str(existing_detail["reason_code"]) == str(entry["reason_code"])
-                and existing_detail["replay_of_entry_sha256"] in (None, entry["entry_sha256"])
+                and (is_original_entry or is_replayed_entry)
             ):
                 already_present += 1
                 replay_ids.append(redaction_id)
@@ -1006,7 +1022,7 @@ def replay_redaction_ledger(
             settings,
             plan.redaction_id,
             plan.plan_sha256,
-            f"ledger-replay:{replayed_by}",
+            f"ledger-replay:{hashlib.sha256(replayed_by.encode('utf-8')).hexdigest()[:32]}",
             clock=clock,
         )
         replayed += 1

@@ -299,6 +299,10 @@ def test_ledger_replay_is_idempotent_and_contains_no_memory_text(database, tmp_p
     assert text not in ledger
     assert "Linus" not in ledger
 
+    same_database = replay_redaction_ledger(database, Settings(), ledger, "original_operator")
+    assert same_database.replayed == 0
+    assert same_database.already_present == 1
+
     backup_connection = connect(backup_path, Settings(database_path=backup_path))
     replay = replay_redaction_ledger(
         backup_connection, Settings(database_path=backup_path), ledger, "backup_operator"
