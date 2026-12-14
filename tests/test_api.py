@@ -66,11 +66,17 @@ def test_api_rejects_unknown_fields_and_returns_health(tmp_path):
 
 def test_api_scopes_episode_lookup_to_namespace(tmp_path):
     database_path = tmp_path / "api.sqlite3"
-    with TestClient(create_app(_settings(database_path=database_path, namespace="one")), headers={"X-Memora-API-Key": API_TOKEN}) as first_client:
+    first_settings = _settings(database_path=database_path, namespace="one")
+    with TestClient(
+        create_app(first_settings), headers={"X-Memora-API-Key": API_TOKEN}
+    ) as first_client:
         response = first_client.post("/v1/ingest", json={"text": "Synthetic note."})
         episode_id = response.json()["episode_id"]
 
-    with TestClient(create_app(_settings(database_path=database_path, namespace="two")), headers={"X-Memora-API-Key": API_TOKEN}) as second_client:
+    second_settings = _settings(database_path=database_path, namespace="two")
+    with TestClient(
+        create_app(second_settings), headers={"X-Memora-API-Key": API_TOKEN}
+    ) as second_client:
         response = second_client.get(f"/v1/episodes/{episode_id}")
         assert response.status_code == 404
 
