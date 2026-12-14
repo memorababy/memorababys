@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 from pathlib import Path
@@ -31,20 +32,28 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
     plan.add_argument("--target-id", required=True)
     plan.add_argument("--reason-code", choices=("subject_request", "entered_in_error", "legal", "retention"), required=True)
-    plan.add_argument("--requested-by", required=True)
 
     execute = subparsers.add_parser("redaction-execute", help="execute an exact approved redaction plan")
     execute.add_argument("--redaction-id", required=True)
     execute.add_argument("--expected-plan-sha256", required=True)
-    execute.add_argument("--approved-by", required=True)
 
     export = subparsers.add_parser("redaction-export-ledger", help="export a privacy-minimized redaction ledger")
     export.add_argument("--output", type=Path, required=True)
 
     replay = subparsers.add_parser("redaction-replay-ledger", help="replay a validated redaction ledger")
     replay.add_argument("--ledger", type=Path, required=True)
-    replay.add_argument("--replayed-by", required=True)
     return parser
+
+
+def _prompt_redaction_operator(settings: Settings) -> str:
+    """Read a bearer secret without echoing it and return its trusted identity."""
+    if not settings.redaction_operator_tokens:
+        raise RedactionError("redaction operations are disabled until operator tokens are configured")
+    token = getpass.getpass("MEMORA redaction operator token: ")
+    operator = settings.operator_for_redaction_token(token)
+    if operator is None:
+        raise RedactionError("redaction operator credentials are invalid")
+    return operator
 
 
 def main() -> int:
@@ -74,13 +83,14 @@ def main() -> int:
             initialize(database_path, settings)
             with connect(database_path, settings) as connection:
                 if args.command == "redaction-plan":
+                    operator = _prompt_redaction_operator(settings)
                     plan_result = plan_redaction(
                         connection,
                         settings,
                         args.target_kind,
                         args.target_id,
                         args.reason_code,
-                        args.requested_by,
+                        operator,
                     )
                     print(json.dumps({
                         "redaction_id": plan_result.redaction_id,
@@ -93,12 +103,13 @@ def main() -> int:
                     }, indent=2))
                     return 0
                 if args.command == "redaction-execute":
+                    operator = _prompt_redaction_operator(settings)
                     execution_result = execute_redaction(
                         connection,
                         settings,
                         args.redaction_id,
                         args.expected_plan_sha256,
-                        args.approved_by,
+                        operator,
                     )
                     print(json.dumps({
                         "redaction_id": execution_result.redaction_id,
@@ -109,11 +120,14 @@ def main() -> int:
                     }, indent=2))
                     return 0
                 if args.command == "redaction-export-ledger":
+                    _prompt_redaction_operator(settings)
                     count = write_redaction_ledger(connection, settings, args.output)
                     print(json.dumps({"status": "ok", "entries": count, "output": str(args.output)}, indent=2))
                     return 0
+
+                operator = _prompt_redaction_operator(settings)
                 ledger_text = args.ledger.read_text(encoding="utf-8")
-                replay_result = replay_redaction_ledger(connection, settings, ledger_text, args.replayed_by)
+                replay_result = replay_redaction_ledger(connection, settings, ledger_text, operator)
                 print(json.dumps({
                     "entries": replay_result.entries,
                     "replayed": replay_result.replayed,

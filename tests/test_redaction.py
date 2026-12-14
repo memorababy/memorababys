@@ -431,3 +431,54 @@ def test_entity_redaction_scrubs_all_evidence_episodes_for_claim(database):
     assert database.execute("SELECT COUNT(*) FROM claim_evidence").fetchone()[0] == 0
     assert database.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 0
     assert check_database(database).ok
+
+
+
+def test_ledger_replay_rolls_back_earlier_entries_when_a_later_entry_conflicts(database, tmp_path):
+    first_text = "First synthetic memory that must survive failed replay."
+    second_text = "Second synthetic memory with a conflicting replay ID."
+    first_episode = _episode(database, first_text)
+    second_episode = _episode(database, second_text)
+
+    backup_path = tmp_path / "backup-before-two-entry-redactions.sqlite3"
+    backup = sqlite3.connect(backup_path)
+    database.backup(backup)
+    backup.close()
+
+    first_plan = plan_redaction(
+        database, Settings(), "episode", first_episode, "subject_request", "requester"
+    )
+    execute_redaction(database, Settings(), first_plan.redaction_id, first_plan.plan_sha256, "approver")
+    second_plan = plan_redaction(
+        database, Settings(), "episode", second_episode, "subject_request", "requester"
+    )
+    execute_redaction(database, Settings(), second_plan.redaction_id, second_plan.plan_sha256, "approver")
+    ledger = export_redaction_ledger(database, Settings())
+    entries = [json.loads(line) for line in ledger.splitlines()]
+    assert len(entries) == 2
+
+    replay_settings = Settings(database_path=backup_path)
+    replay_connection = connect(backup_path, replay_settings)
+    conflict_id = entries[1]["redaction_id"]
+    replay_connection.execute(
+        """INSERT INTO redactions
+           (id, namespace, target_kind, target_id, reason_code, requested_by,
+            plan_sha256, status, created_at, target_ids_json)
+           VALUES (?, 'default', 'episode', 'ep_conflict', 'subject_request',
+                   'other-requester', ?, 'planned', '2026-01-01T00:00:00Z', '["ep_conflict"]')""",
+        (conflict_id, "0" * 64),
+    )
+
+    with pytest.raises(RedactionError, match="conflicts with an existing record"):
+        replay_redaction_ledger(replay_connection, replay_settings, ledger, "backup-operator")
+
+    assert fetch_episode(replay_connection, replay_settings, first_episode).text == first_text
+    assert fetch_episode(replay_connection, replay_settings, second_episode).text == second_text
+    assert replay_connection.execute(
+        "SELECT COUNT(*) FROM redactions WHERE id <> ?", (conflict_id,)
+    ).fetchone()[0] == 0
+    assert replay_connection.execute(
+        "SELECT status FROM redactions WHERE id = ?", (conflict_id,)
+    ).fetchone()[0] == "planned"
+    assert check_database(replay_connection).ok
+    replay_connection.close()

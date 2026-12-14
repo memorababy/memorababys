@@ -4,9 +4,7 @@
 
 ## Current status
 
-Milestones 1–4 have been merged into `main`: the foundation, synthetic text storage, validated caller-supplied claims/evidence, and bounded lexical retrieval.
-
-Milestone 5 redaction is merged: plans are reviewed and hash-bound, a different operator approves execution, and a privacy-minimized ledger can replay deletions to backups. Milestone 6 is hardening the runtime and adding repeatable synthetic performance benchmarks. The existing ingest and claim APIs still accept synthetic test data only; no neural extraction or semantic embedding model is included yet.
+Milestones 1–7 are in `main`: the storage and retrieval foundation, two-phase redaction, bounded runtime, synthetic pipeline benchmark, and provider-neutral extraction interface with a DeepSeek adapter seam. This security-hardening update adds authenticated redaction operators and atomic multi-entry ledger replay. The system remains synthetic-only; it has no compact, trained MEMORA model or semantic embedding model yet.
 
 ## Requirements
 
@@ -59,8 +57,8 @@ The current HTTP routes are:
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
 - `POST /v1/episodes/{episode_id}/extract` — call an injected provider adapter; returns 503 if no provider is configured.
 - `POST /v1/retrieve` — return lexical episode/claim matches with source evidence and bounded explicit-link expansion.
-- `POST /v1/redactions` — create a non-destructive redaction plan and return its review hash/counts.
-- `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, approved by a different operator than the requester.
+- `POST /v1/redactions` — create a non-destructive redaction plan. The requester identity is derived from an operator bearer token.
+- `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, authenticated as a different configured operator.
 
 ## Safety during development
 
@@ -77,11 +75,21 @@ See [the architecture baseline](docs/architecture.md). The original text is pres
 
 ## Redaction operations
 
-The first executable redaction release supports episode, source, origin and entity targets. It is deliberately two-step:
+The two-step redaction process is:
 
 1. Create and review a plan. The response includes affected-row counts and a SHA-256 plan digest, but never source text.
-2. Approve execution by sending the exact digest and an opaque approver ID. If underlying rows changed after planning, execution refuses and the plan must be recreated.
+2. Approve execution using the exact digest and a different authenticated operator. Operator identities come from server-side token configuration, not values submitted in JSON.
 
-The CLI supports `redaction-export-ledger` and `redaction-replay-ledger`. The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not memory text, evidence quotes or names. Its hash chain detects accidental corruption but is not a digital signature; keep the ledger in separately protected storage and backups. Replay validates the full ledger before changing data.
+Configure at least two independently controlled operator credentials through the `MEMORA_REDACTION_OPERATOR_TOKENS` environment variable. Its value is a JSON object mapping opaque operator IDs to long, unique bearer tokens (at least 32 characters), for example:
 
-**Important:** this repository still accepts synthetic data only. Entity redaction follows explicit `same_as` edges and recorded mention/name/identifier/claim/attribution references; it cannot discover mentions that an extractor never recorded. Do not use real personal data until the redaction workflow, coverage assumptions, backup-retention policy and restore/replay process have been separately reviewed.
+```bash
+export MEMORA_REDACTION_OPERATOR_TOKENS='{"operator-a":"replace-with-a-long-random-secret-a","operator-b":"replace-with-a-long-random-secret-b"}'
+```
+
+Send the relevant token in the HTTP `Authorization: Bearer <token>` header. With no tokens configured, both redaction API routes return `503` and remain disabled. Missing or invalid credentials return `401`. A token is mapped to exactly one operator identity; the request body cannot choose or impersonate that identity. Store the two credentials separately and restrict access to the process environment and deployment host. If one person can read both secrets, the application cannot guarantee independent human approval.
+
+The local CLI also prompts for the operator token without echoing it. It derives the same trusted identity from the configured token map; operator names cannot be supplied as command-line arguments. Protect shell access, database files, backups and the host. The API bearer-token gate does not authenticate ordinary ingest, extraction, retrieval or episode-read routes, and local system administrators can access configured secrets; do not expose this development service to an untrusted network.
+
+The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not memory text, evidence quotes or names. Its hash chain detects accidental corruption but is not a digital signature; keep the ledger in separately protected storage and backups. Replay validates the complete ledger's structure and hash chain, then applies all entries in one SQLite transaction: if any entry fails, the full replay is rolled back.
+
+**Important:** this repository still accepts synthetic data only. Entity redaction follows explicit `same_as` edges and recorded mention/name/identifier/claim/attribution references; it cannot discover mentions that an extractor never recorded. Do not use real personal data until the redaction workflow, coverage assumptions, backup-retention policy, API authentication and restore/replay process have been separately reviewed.
