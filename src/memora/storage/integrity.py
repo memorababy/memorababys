@@ -159,6 +159,23 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
                WHERE f.claim_id IS NULL LIMIT 1""",
         ),
         (
+            "orphan_claim_fts_row",
+            """SELECT f.claim_id FROM claims_fts f LEFT JOIN claims c ON c.id = f.claim_id
+               WHERE c.id IS NULL LIMIT 1""",
+        ),
+        (
+            "missing_entity_name_fts_row",
+            """SELECT n.id FROM entity_names n
+               LEFT JOIN entity_names_fts f ON f.rowid = n.rowid
+               WHERE f.rowid IS NULL LIMIT 1""",
+        ),
+        (
+            "orphan_entity_name_fts_row",
+            """SELECT f.rowid FROM entity_names_fts f
+               LEFT JOIN entity_names n ON n.rowid = f.rowid
+               WHERE n.rowid IS NULL LIMIT 1""",
+        ),
+        (
             "invalid_attribution_positions",
             """SELECT ce.id FROM claim_evidence ce
                LEFT JOIN (SELECT evidence_id, MIN(position) AS min_pos,

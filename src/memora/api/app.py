@@ -2,6 +2,7 @@
 import sqlite3
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response
@@ -10,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from memora.claims import ExtractionPayload, store_extraction
 from memora.config import Settings
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
+from memora.retrieve import retrieve_text
 from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
@@ -29,6 +31,16 @@ class IngestRequest(BaseModel):
     occurred_at: AwareDatetime | None = None
     language: str | None = Field(default=None, max_length=512)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class RetrieveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=2_000)
+    limit: int = Field(default=10, ge=1, le=50)
+    max_hops: int = Field(default=1, ge=0, le=2)
+    occurred_after: AwareDatetime | None = None
+    occurred_before: AwareDatetime | None = None
 
 
 class ExtractionResponse(BaseModel):
@@ -143,6 +155,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             created=result.created,
             stats=result.stats,
         )
+
+    @app.post("/v1/retrieve")
+    def retrieve_endpoint(
+        request: RetrieveRequest,
+        connection: ConnectionDependency,
+    ) -> dict[str, Any]:
+        try:
+            result = retrieve_text(
+                connection,
+                active,
+                request.query,
+                limit=request.limit,
+                max_hops=request.max_hops,
+                occurred_after=request.occurred_after,
+                occurred_before=request.occurred_before,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_retrieval_request"}) from exc
+        return asdict(result)
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)
     def get_episode_endpoint(episode_id: str, connection: ConnectionDependency) -> EpisodeResponse:

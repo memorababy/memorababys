@@ -15,7 +15,7 @@ Milestone 2 has been merged: synthetic text can be stored and read back. The fir
 - Initial HTTP routes for ingesting and reading back synthetic episodes.
 - Tests for transaction safety, idempotency, namespace isolation and exact text preservation.
 
-The claims endpoint accepts structured extraction supplied by the caller and validates evidence offsets, attribution chains and entity references. It does **not** understand arbitrary text by itself, rank retrieval results, generate embeddings or include a neural model.
+The claims endpoint accepts structured extraction supplied by the caller and validates evidence offsets, attribution chains and entity references. A first deterministic retrieval endpoint combines lexical full-text search, Reciprocal Rank Fusion and bounded traversal of explicit entity/claim links. It is not semantic search and does **not** understand arbitrary text or include a neural model.
 
 ## Requirements
 
@@ -65,6 +65,7 @@ The initial routes are:
 - `POST /v1/ingest` — store one synthetic text episode.
 - `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
+- `POST /v1/retrieve` — return lexical episode/claim matches with source evidence and bounded explicit-link expansion.
 
 ## Safety during development
 

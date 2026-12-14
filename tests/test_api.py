@@ -108,3 +108,29 @@ def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
         assert replay.status_code == 200
         assert replay.json()["created"] is False
         assert replay.json()["extraction_run_id"] == first.json()["extraction_run_id"]
+
+
+
+def test_api_retrieve_returns_episode_context(tmp_path):
+    settings = Settings(database_path=tmp_path / "retrieve.sqlite3", namespace="api-retrieve")
+    with TestClient(create_app(settings)) as client:
+        stored = client.post(
+            "/v1/ingest",
+            json={"text": "Synthetic API note mentions Linus."},
+        )
+        assert stored.status_code == 201
+
+        response = client.post(
+            "/v1/retrieve",
+            json={"query": "Linus", "limit": 5, "max_hops": 1},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["query_tokens"] == ["linus"]
+        assert payload["episodes"][0]["episode_id"] == stored.json()["episode_id"]
+
+        invalid = client.post(
+            "/v1/retrieve",
+            json={"query": "!!!", "unknown_field": True},
+        )
+        assert invalid.status_code == 422

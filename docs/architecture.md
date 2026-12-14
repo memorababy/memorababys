@@ -41,7 +41,8 @@ The long-term goal is independent extraction from arbitrary text. The first rele
 - Python 3.11+ and SQLite 3.37+ with FTS5.
 - One database file with namespace isolation.
 - Standard-library `sqlite3` and numbered SQL migrations.
-- SQLite full-text search, name lookup, rank fusion and link-following in the initial retrieval implementation.
+- SQLite full-text search over segments, claim renderings and entity aliases. Search channels are fused with deterministic Reciprocal Rank Fusion; graph expansion follows only explicit `same_as`, `derived_from` and `supersedes` links, with a hard depth/candidate limit.
+- The lexical retriever is not semantic search. Neural embeddings and extraction adapters remain replaceable and deferred.
 - Embeddings and neural adapters are deferred until benchmarks demonstrate a need.
 - SQLite is embedded in the MEMORA process; there is no separate database service.
 
@@ -67,7 +68,7 @@ The `sources` table can contain sensitive names, external references and metadat
 1. **Foundation:** skeleton, config, IDs, clock, guarded migrations, startup/integrity checks and an initial RAM baseline.
 2. **Store text:** episode ingestion, segmentation, idempotency, queued extraction runs and initial API routes.
 3. **Claims on ingest:** caller-supplied claims, attribution, conservative identity, origins and evidence. The initial implementation validates structured outputs supplied by a client; it does not infer them from text.
-4. **Retrieve:** indexed search, link expansion, rank fusion, assessment and time filters.
+4. **Retrieve:** lexical indexed search, entity-name lookup, bounded explicit-link expansion, rank fusion, evidence return and occurrence-time filters.
 5. **Redaction:** plan, review, execute, physical scrubbing and backup-ledger replay.
 6. **Measure and harden:** scale/quality benchmarks and release documentation.
 
