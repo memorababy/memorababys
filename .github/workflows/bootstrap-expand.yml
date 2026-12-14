@@ -1,0 +1,73 @@
+name: Expand and verify MEMORA Milestone 1
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+
+permissions:
+  contents: write
+
+jobs:
+  expand-test-and-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the proposed milestone branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Reassemble and inspect the source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat bootstrap-b64/archive.part.* | base64 --decode > /tmp/memora-milestone-1.tar.gz
+          tar -tzf /tmp/memora-milestone-1.tar.gz > /tmp/memora-archive-list.txt
+          mkdir -p /tmp/memora-source
+          tar -xzf /tmp/memora-milestone-1.tar.gz -C /tmp/memora-source
+          test -f /tmp/memora-source/pyproject.toml
+          test -f /tmp/memora-source/src/memora/storage/migrations/0001_initial.sql
+          test -f /tmp/memora-source/tests/test_foundation.py
+          echo "Archive members: $(wc -l < /tmp/memora-archive-list.txt)"
+
+      - name: Install project and development tools
+        working-directory: /tmp/memora-source
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run automated tests
+        working-directory: /tmp/memora-source
+        run: pytest -q
+
+      - name: Run lint
+        working-directory: /tmp/memora-source
+        run: ruff check .
+
+      - name: Compile source
+        working-directory: /tmp/memora-source
+        run: python -m compileall -q src tests benchmarks
+
+      - name: Measure Milestone 1 process memory
+        working-directory: /tmp/memora-source
+        run: python benchmarks/bench_memory.py
+
+      - name: Expand verified source into proposed branch
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          cp -a /tmp/memora-source/. .
+          rm -rf bootstrap-b64 bootstrap
+          rm -f .github/workflows/bootstrap-expand.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: add MEMORA Milestone 1 foundation [source-expanded]"
+          git push origin "HEAD:${TARGET_BRANCH}"
