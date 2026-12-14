@@ -127,6 +127,9 @@ def _publish_snapshot(source: sqlite3.Connection, destination: Path) -> BackupRe
         target.row_factory = sqlite3.Row
         target.execute("PRAGMA foreign_keys = ON")
         source.backup(target)
+        journal_mode = str(target.execute("PRAGMA journal_mode = DELETE").fetchone()[0]).lower()
+        if journal_mode != "delete":
+            raise BackupError("backup_snapshot_could_not_leave_wal_mode")
         integrity = _validate_connection(target)
         target.close()
         target = None
