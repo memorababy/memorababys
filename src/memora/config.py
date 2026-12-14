@@ -29,7 +29,7 @@ class Settings:
     # from the environment and are never stored in SQLite or the public repo.
     redaction_operator_tokens: tuple[tuple[str, str], ...] = ()
     # Independent API client secrets; never reused as operator identities.
-    api_access_tokens: tuple[str, ...] = ()
+    api_access_tokens: tuple[tuple[str, str], ...] = ()
 
     def validate(self) -> None:
         if self.busy_timeout_ms < 0 or self.busy_timeout_ms > 60_000:
@@ -45,10 +45,17 @@ class Settings:
         if not self.namespace.strip():
             raise ValueError("namespace must not be blank")
 
-        if any(not isinstance(token, str) or not 32 <= len(token) <= 512 for token in self.api_access_tokens):
-            raise ValueError("API access tokens must contain between 32 and 512 characters")
-        if len(set(self.api_access_tokens)) != len(self.api_access_tokens):
-            raise ValueError("API access tokens must be unique")
+        seen_api_clients: set[str] = set()
+        seen_api_tokens: set[str] = set()
+        for client_id, token in self.api_access_tokens:
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", client_id):
+                raise ValueError("API client IDs must be opaque 1-128 character identifiers")
+            if not isinstance(token, str) or not 32 <= len(token) <= 512:
+                raise ValueError("API access tokens must contain between 32 and 512 characters")
+            if client_id in seen_api_clients or token in seen_api_tokens:
+                raise ValueError("API client IDs and tokens must be unique")
+            seen_api_clients.add(client_id)
+            seen_api_tokens.add(token)
         if self.redaction_operator_tokens and len(self.redaction_operator_tokens) < 2:
             raise ValueError("redaction API requires at least two distinct operator credentials")
         seen_operators: set[str] = set()
@@ -63,12 +70,13 @@ class Settings:
             seen_operators.add(operator)
             seen_tokens.add(token)
 
-    def accepts_api_token(self, token: str) -> bool:
-        """Constant-time compare against every configured API access token."""
-        matched = False
-        for configured_token in self.api_access_tokens:
-            matched = hmac.compare_digest(token, configured_token) or matched
-        return matched
+    def client_for_api_token(self, token: str) -> str | None:
+        """Resolve a trusted API client identity using constant-time comparisons."""
+        matched_client: str | None = None
+        for client_id, configured_token in self.api_access_tokens:
+            if hmac.compare_digest(token, configured_token):
+                matched_client = client_id
+        return matched_client
 
     def operator_for_redaction_token(self, token: str) -> str | None:
         """Return the trusted operator ID for a configured token, if any."""
@@ -101,8 +109,11 @@ class Settings:
             parsed_api_tokens = json.loads(raw_api_tokens)
         except json.JSONDecodeError as exc:
             raise ValueError("MEMORA_API_ACCESS_TOKENS must be a JSON array") from exc
-        if not isinstance(parsed_api_tokens, list) or any(not isinstance(token, str) for token in parsed_api_tokens):
-            raise ValueError("MEMORA_API_ACCESS_TOKENS must be a JSON array of strings")
+        if not isinstance(parsed_api_tokens, dict) or any(
+            not isinstance(client_id, str) or not isinstance(token, str)
+            for client_id, token in parsed_api_tokens.items()
+        ):
+            raise ValueError("MEMORA_API_ACCESS_TOKENS must be a JSON object mapping client IDs to secrets")
 
         settings = cls(
             database_path=Path(db_value).expanduser(),
@@ -116,7 +127,7 @@ class Settings:
             # descriptive; it is intentionally not a switch to accept real data.
             synthetic_only=True,
             redaction_operator_tokens=tuple(sorted(token_pairs)),
-            api_access_tokens=tuple(parsed_api_tokens),
+            api_access_tokens=tuple(sorted(parsed_api_tokens.items())),
         )
         settings.validate()
         return settings
