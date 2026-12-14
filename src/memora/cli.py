@@ -45,9 +45,12 @@ def main() -> int:
             return 0
 
         with connect(database_path, settings) as connection:
-            report = check_database(connection)
-        print(json.dumps({"ok": report.ok, "problems": list(report.problems)}, indent=2))
-        return 0 if report.ok else 1
+            integrity_report = check_database(connection)
+        print(json.dumps(
+            {"ok": integrity_report.ok, "problems": list(integrity_report.problems)},
+            indent=2,
+        ))
+        return 0 if integrity_report.ok else 1
     except Exception as exc:  # CLI boundary: avoid printing SQL or user data.
         print(json.dumps({"status": "error", "code": type(exc).__name__}), file=sys.stderr)
         return 2
