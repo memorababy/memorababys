@@ -8,12 +8,14 @@ on:
       - opened
       - ready_for_review
       - edited
+      - synchronize
   pull_request_target:
     branches:
       - main
     types:
       - opened
       - edited
+      - synchronize
 
 permissions:
   contents: write
