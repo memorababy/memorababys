@@ -53,7 +53,7 @@ class EntityInput(InputModel):
     name: str = Field(min_length=1, max_length=256)
     existing_entity_id: str | None = Field(default=None, min_length=1, max_length=128)
     identifier: IdentifierInput | None = None
-    mentions: list[MentionInput] = Field(default_factory=list, max_length=100)
+    mentions: list[MentionInput] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def one_identity_route(self) -> EntityInput:
@@ -72,12 +72,12 @@ class AttributionInput(InputModel):
 class EvidenceInput(InputModel):
     start_char: int = Field(ge=0)
     end_char: int = Field(gt=0)
-    quote: str = Field(min_length=1, max_length=20_000)
+    quote: str = Field(min_length=1, max_length=4_096)
     mode: Literal["stated", "reported", "believed", "hypothetical", "inferred"]
     hedged: bool = False
     extraction_confidence: float = Field(ge=0.0, le=1.0)
     time_notes: dict[str, Any] | None = None
-    attributions: list[AttributionInput] = Field(min_length=1, max_length=10)
+    attributions: list[AttributionInput] = Field(min_length=1, max_length=4)
 
     @model_validator(mode="after")
     def valid_attribution_chain(self) -> EvidenceInput:
@@ -87,6 +87,12 @@ class EvidenceInput(InputModel):
             raise ValueError("stated evidence requires exactly one attribution")
         if self.mode == "reported" and len(self.attributions) < 2:
             raise ValueError("reported evidence requires at least two attributions")
+        if self.time_notes is not None:
+            encoded_notes = json.dumps(
+                self.time_notes, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            if len(encoded_notes.encode("utf-8")) > 4_096:
+                raise ValueError("time_notes exceeds the size limit")
         return self
 
 
@@ -100,7 +106,7 @@ class ClaimInput(InputModel):
     valid_from_precision: str | None = None
     valid_to: str | None = Field(default=None, max_length=64)
     valid_to_precision: str | None = None
-    evidence: list[EvidenceInput] = Field(min_length=1, max_length=20)
+    evidence: list[EvidenceInput] = Field(min_length=1, max_length=4)
 
     @model_validator(mode="after")
     def exactly_one_object(self) -> ClaimInput:
@@ -111,22 +117,39 @@ class ClaimInput(InputModel):
         for value in (self.valid_from_precision, self.valid_to_precision):
             if value is not None and value not in _PRECISIONS:
                 raise ValueError("unsupported time precision")
+        if has_literal:
+            encoded_value = json.dumps(
+                self.object_value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            if len(encoded_value.encode("utf-8")) > 4_096:
+                raise ValueError("literal object exceeds the size limit")
         return self
 
 
 class ExtractionPayload(InputModel):
     extractor_name: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:/-]+$")
     extractor_version: str = Field(min_length=1, max_length=64)
-    entities: list[EntityInput] = Field(default_factory=list, max_length=512)
+    entities: list[EntityInput] = Field(default_factory=list, max_length=256)
     # Keep individual claim objects unparsed here so one malformed claim can be rejected
     # independently without discarding valid claims in the same extraction result.
-    claims: list[dict[str, Any]] = Field(default_factory=list, max_length=2_000)
+    claims: list[dict[str, Any]] = Field(default_factory=list, max_length=256)
 
     @model_validator(mode="after")
     def unique_entity_refs(self) -> ExtractionPayload:
         refs = [entity.ref for entity in self.entities]
         if len(refs) != len(set(refs)):
             raise ValueError("entity refs must be unique within one extraction")
+        encoded_payload = json.dumps(
+            self.model_dump(mode="json"),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        if len(encoded_payload.encode("utf-8")) > 4 * 1024 * 1024:
+            raise ValueError("extraction payload exceeds the 4 MiB limit")
+        if not self.extractor_name.strip() or not self.extractor_version.strip():
+            raise ValueError("extractor name and version must not be whitespace")
         return self
 
 

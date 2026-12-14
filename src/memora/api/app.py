@@ -80,7 +80,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="MEMORA",
         version="0.1.0",
-        description="A provenance-first memory component. It stores synthetic text and validates caller-supplied claims; it does not infer facts from raw text.",
+        description=(
+            "A provenance-first memory component. It stores synthetic text and validates "
+            "caller-supplied claims; it does not infer facts from raw text."
+        ),
         lifespan=lifespan,
     )
 

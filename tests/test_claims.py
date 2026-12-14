@@ -280,3 +280,29 @@ def test_mentions_with_bad_offsets_are_rejected_without_fake_surface(database):
         "entity_ref": "linus", "index": 0, "code": "mention_span_out_of_bounds"
     }]
     assert check_database(database).ok
+
+
+
+def test_unicode_offsets_are_preserved_exactly(database):
+    text = '😀 Linus said: "I eat cakes."'
+    episode_id = _episode(database, text)
+    payload = _payload(text)
+    payload["entities"][0]["mentions"] = [{
+        "start_char": text.index("Linus"),
+        "end_char": text.index("Linus") + len("Linus"),
+    }]
+    result = store_extraction(database, Settings(), episode_id, payload)
+    assert result.stats["claims_created"] == 1
+    mention = database.execute("SELECT surface FROM mentions").fetchone()[0]
+    assert mention == "Linus"
+    assert check_database(database).ok
+
+
+def test_oversized_literal_is_rejected_without_partial_claim(database):
+    text = 'Linus said: "I eat cakes."'
+    episode_id = _episode(database, text)
+    claim = _payload(text)["claims"][0]
+    claim["object_value"] = "x" * 4_097
+    result = store_extraction(database, Settings(), episode_id, {**_payload(text), "claims": [claim]})
+    assert result.stats["claims_rejected"] == [{"index": 0, "code": "invalid_claim_schema"}]
+    assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
