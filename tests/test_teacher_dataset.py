@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from memora.teacher_dataset import validate_teacher_dataset_jsonl
+
+
+def _record(
+    text: str,
+    *,
+    example_id: str = "example-1",
+    group_id: str = "group-1",
+    split: str = "train",
+    status: str = "proposed",
+) -> dict:
+    mention_start = text.index("Ada")
+    quote = "I like pears"
+    quote_start = text.index(quote)
+    record = {
+        "schema_version": 1,
+        "example_id": example_id,
+        "group_id": group_id,
+        "split": split,
+        "synthetic": True,
+        "source_text": text,
+        "source_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "teacher_id": "gpt-6",
+        "teacher_version": "proposal-v1",
+        "annotation_status": status,
+        "review": None,
+        "extraction": {
+            "extractor_name": "gpt-6.teacher",
+            "extractor_version": "proposal-v1",
+            "entities": [{
+                "ref": "ada",
+                "entity_type": "person",
+                "name": "Ada",
+                "mentions": [{
+                    "start_char": mention_start,
+                    "end_char": mention_start + len("Ada"),
+                    "confidence": 1.0,
+                }],
+            }],
+            "claims": [{
+                "subject_ref": "ada",
+                "predicate_id": "has_attribute",
+                "object_value": "likes pears",
+                "evidence": [{
+                    "start_char": quote_start,
+                    "end_char": quote_start + len(quote),
+                    "quote": quote,
+                    "mode": "stated",
+                    "extraction_confidence": 0.9,
+                    "attributions": [{"entity_ref": "ada", "act": "said"}],
+                }],
+            }],
+        },
+    }
+    if status in {"accepted", "rejected"}:
+        record["review"] = {
+            "reviewer_id": "human-reviewer-1",
+            "reviewed_at": "2026-12-14T12:00:00Z",
+            "note": "Checked against the synthetic source.",
+        }
+    return record
+
+
+def _jsonl(*records: dict) -> str:
+    return "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n"
+
+
+def test_teacher_dataset_validates_unicode_offsets_and_keeps_proposals_out_of_training():
+    record = _record('🧠 Ada said, "I like pears."')
+    report = validate_teacher_dataset_jsonl(_jsonl(record))
+
+    assert report.records == 1
+    assert report.proposed == 1
+    assert report.train == 1
+    assert report.training_eligible == 0
+    assert report.evaluation_eligible == 0
+
+
+def test_only_human_accepted_train_records_are_training_eligible():
+    accepted = _record(
+        '🧠 Ada said, "I like pears."',
+        status="accepted",
+    )
+    report = validate_teacher_dataset_jsonl(_jsonl(accepted))
+    assert report.accepted == 1
+    assert report.training_eligible == 1
+
+
+def test_accepted_annotation_requires_review_metadata():
+    record = _record('🧠 Ada said, "I like pears."')
+    record["annotation_status"] = "accepted"
+    with pytest.raises(ValueError, match="invalid_record"):
+        validate_teacher_dataset_jsonl(_jsonl(record))
+
+
+def test_non_synthetic_record_is_rejected():
+    record = _record('🧠 Ada said, "I like pears."')
+    record["synthetic"] = False
+    with pytest.raises(ValueError, match="invalid_record"):
+        validate_teacher_dataset_jsonl(_jsonl(record))
+
+
+def test_source_hash_must_match_exact_source_text():
+    record = _record('🧠 Ada said, "I like pears."')
+    record["source_text"] += " Extra."
+    with pytest.raises(ValueError, match="invalid_record"):
+        validate_teacher_dataset_jsonl(_jsonl(record))
+
+
+def test_evidence_quote_must_match_source_span():
+    record = _record('🧠 Ada said, "I like pears."')
+    record["extraction"]["claims"][0]["evidence"][0]["quote"] = "I dislike pears"
+    with pytest.raises(ValueError, match="invalid_record"):
+        validate_teacher_dataset_jsonl(_jsonl(record))
+
+
+def test_attribution_references_must_resolve_to_dataset_entities():
+    record = _record('🧠 Ada said, "I like pears."')
+    record["extraction"]["claims"][0]["evidence"][0]["attributions"][0]["entity_ref"] = "missing"
+    with pytest.raises(ValueError, match="invalid_record"):
+        validate_teacher_dataset_jsonl(_jsonl(record))
+
+
+def test_related_examples_cannot_leak_across_dataset_splits():
+    first = _record('🧠 Ada said, "I like pears."', example_id="train-1", group_id="same-story", split="train")
+    second_text = '🧠 Ada repeated, "I like pears."'
+    second = _record(second_text, example_id="test-1", group_id="same-story", split="test")
+    with pytest.raises(ValueError, match="group_leaks_across_splits"):
+        validate_teacher_dataset_jsonl(_jsonl(first, second))
+
+
+def test_duplicate_source_text_is_rejected_even_with_new_example_id():
+    text = '🧠 Ada said, "I like pears."'
+    first = _record(text, example_id="first")
+    second = _record(text, example_id="second", group_id="second-group", split="test")
+    with pytest.raises(ValueError, match="duplicate_source_text"):
+        validate_teacher_dataset_jsonl(_jsonl(first, second))
+
+
+def test_dataset_rejects_malformed_json_and_empty_files():
+    with pytest.raises(ValueError, match="invalid_json"):
+        validate_teacher_dataset_jsonl("{not-json}\n")
+    with pytest.raises(ValueError, match="no_records"):
+        validate_teacher_dataset_jsonl("\n  \n")
+
+
+def test_committed_seed_corpus_is_valid_but_not_training_ready():
+    dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
+    report = validate_teacher_dataset_jsonl(dataset_path.read_text(encoding="utf-8"))
+
+    assert report.records == 10
+    assert report.proposed == 10
+    assert report.accepted == 0
+    assert report.training_eligible == 0
+    assert report.evaluation_eligible == 0
+    assert report.unique_groups == 10
+
+def test_seed_annotations_preserve_hedging_hypotheticals_and_ambiguity():
+    dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
+    records = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines()]
+    by_id = {record["example_id"]: record for record in records}
+
+    mina_claim = by_id["seed-005"]["extraction"]["claims"][0]
+    assert mina_claim["predicate_id"] == "has_attribute"
+    assert mina_claim["object_value"] == "might move to Oslo next year"
+    mina_evidence = mina_claim["evidence"][0]
+    assert mina_evidence["hedged"] is True
+    assert mina_evidence["time_notes"] == {"expression": "next year", "resolved": False}
+
+    ambiguous = by_id["seed-004"]["extraction"]
+    assert {entity["ref"] for entity in ambiguous["entities"]} == {"maya", "zoe"}
+    assert ambiguous["claims"] == []
+
+    same_names = by_id["seed-007"]["extraction"]["entities"]
+    assert len(same_names) == 2
+    assert same_names[0]["name"] == same_names[1]["name"] == "Jordan"
+    assert same_names[0]["ref"] != same_names[1]["ref"]
+
+    alex_claims = by_id["seed-008"]["extraction"]["claims"]
+    assert [(claim["polarity"], claim["valid_from"]) for claim in alex_claims] == [
+        ("negated", "2022"),
+        ("affirmed", "2024"),
+    ]
+
+    hypothetical = by_id["seed-010"]["extraction"]["claims"][0]["evidence"][0]
+    assert hypothetical["mode"] == "hypothetical"
+
+    kai_evidence = by_id["seed-009"]["extraction"]["claims"][0]["evidence"][0]
+    assert kai_evidence["time_notes"] == {"expression": "On Monday", "resolved": False}

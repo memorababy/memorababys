@@ -87,3 +87,40 @@ def test_cli_redaction_refuses_unconfigured_credentials(tmp_path, monkeypatch, c
     ])
     assert main() == 2
     assert json.loads(capsys.readouterr().err) == {"status": "error", "code": "RedactionError"}
+
+
+def test_cli_validates_teacher_dataset_without_initializing_a_database(tmp_path, monkeypatch, capsys):
+    import hashlib
+
+    text = "Synthetic note with no claims."
+    record = {
+        "schema_version": 1,
+        "example_id": "cli-seed-1",
+        "group_id": "cli-seed-group-1",
+        "split": "train",
+        "synthetic": True,
+        "source_text": text,
+        "source_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "teacher_id": "gpt-6",
+        "teacher_version": "proposal-v1",
+        "annotation_status": "proposed",
+        "review": None,
+        "extraction": {
+            "extractor_name": "gpt-6.teacher",
+            "extractor_version": "proposal-v1",
+            "entities": [],
+            "claims": [],
+        },
+    }
+    dataset_path = tmp_path / "proposed.jsonl"
+    dataset_path.write_text(json.dumps(record) + chr(10), encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "teacher-data-validate", "--input", str(dataset_path)],
+    )
+    assert main() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["records"] == 1
+    assert report["proposed"] == 1
+    assert report["training_eligible"] == 0

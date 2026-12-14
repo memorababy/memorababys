@@ -5,6 +5,7 @@ import argparse
 import getpass
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from memora.config import Settings
@@ -18,6 +19,7 @@ from memora.redaction import (
 from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
+from memora.teacher_dataset import validate_teacher_dataset_jsonl
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +29,9 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("init-db", help="check SQLite, apply migrations and initialize the database")
     subparsers.add_parser("check", help="run SQLite and MEMORA integrity checks")
     subparsers.add_parser("version", help="print the MEMORA version")
+
+    teacher = subparsers.add_parser("teacher-data-validate", help="validate a synthetic teacher dataset JSONL file")
+    teacher.add_argument("--input", type=Path, required=True)
 
     plan = subparsers.add_parser("redaction-plan", help="create a non-destructive redaction plan")
     plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
@@ -62,6 +67,18 @@ def main() -> int:
         from memora import __version__
 
         print(__version__)
+        return 0
+
+    if args.command == "teacher-data-validate":
+        try:
+            dataset_report = validate_teacher_dataset_jsonl(args.input.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            print(
+                json.dumps({"status": "error", "code": "dataset_validation_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+        print(json.dumps(asdict(dataset_report), indent=2))
         return 0
 
     settings = Settings.from_env()
