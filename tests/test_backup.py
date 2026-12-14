@@ -31,6 +31,8 @@ def test_backup_create_verify_and_restore_round_trip(tmp_path):
     created = create_backup(database_path, backup_directory, settings)
     assert Path(created.path).is_file()
     assert Path(created.path).parent == backup_directory
+    assert not Path(f"{created.path}-wal").exists()
+    assert not Path(f"{created.path}-shm").exists()
     assert created.size_bytes > 0
     assert len(created.sha256) == 64
     assert created.integrity.ok
