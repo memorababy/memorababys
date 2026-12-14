@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from memora.cli import main
 
 
@@ -420,3 +422,19 @@ def test_cli_teacher_review_filters_split_and_limits_session(tmp_path, monkeypat
     assert len(accepted) == 1
     assert accepted[0]["split"] == "test"
     assert sum(record["annotation_status"] == "accepted" for record in records if record["split"] != "test") == 0
+
+
+
+def test_atomic_dataset_publication_rejects_destination_created_after_precheck(tmp_path):
+    from memora.cli import _publish_new_file
+
+    temporary_path = tmp_path / ".dataset.tmp"
+    output_path = tmp_path / "dataset.jsonl"
+    temporary_path.write_text("new reviewed data", encoding="utf-8")
+    output_path.write_text("concurrent writer's data", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="review_output_already_exists"):
+        _publish_new_file(temporary_path, output_path, conflict_error="review_output_already_exists")
+
+    assert output_path.read_text(encoding="utf-8") == "concurrent writer's data"
+    assert temporary_path.read_text(encoding="utf-8") == "new reviewed data"
