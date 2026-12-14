@@ -97,4 +97,7 @@ The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not m
 
 The starter corpus is at `training/seed/proposed.jsonl`. All ten records are synthetic and remain proposals. Use `memora teacher-data-review` to display each proposed extraction and explicitly accept, reject or skip it. Accepted/rejected decisions are signed with a private reviewer credential from `MEMORA_DATASET_REVIEWER_TOKENS`; validation checks that signature against the exact annotation. Only signed accepted records in the train split are eligible for training. See [training/README.md](training/README.md) for the review and validation process.
 
+Use `memora teacher-data-export --input reviewed.jsonl --output train.jsonl --split train` to create model-ready JSONL. The exporter verifies signatures and emits only accepted examples from the explicitly selected split; it refuses an empty split. Keep validation/test separate and reserve test for final evaluation.
+
+
 **Important:** this repository still accepts synthetic data only. Entity redaction follows explicit `same_as` edges and recorded mention/name/identifier/claim/attribution references; it cannot discover mentions that an extractor never recorded. Do not use real personal data until the redaction workflow, coverage assumptions, backup-retention policy, API authentication and restore/replay process have been separately reviewed.
