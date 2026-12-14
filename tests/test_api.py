@@ -13,7 +13,7 @@ def _settings(**kwargs):
 
 
 def test_api_ingest_then_fetch_round_trip(tmp_path):
-    settings = Settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
+    settings = _settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
     with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         response = client.post(
             "/v1/ingest",
@@ -37,7 +37,7 @@ def test_api_ingest_then_fetch_round_trip(tmp_path):
 
 
 def test_api_idempotency_conflict_returns_safe_error(tmp_path):
-    settings = Settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
+    settings = _settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
     with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         first = client.post(
             "/v1/ingest",
@@ -54,8 +54,8 @@ def test_api_idempotency_conflict_returns_safe_error(tmp_path):
 
 
 def test_api_rejects_unknown_fields_and_returns_health(tmp_path):
-    settings = Settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
-    with TestClient(create_app(settings)) as client:
+    settings = _settings(database_path=tmp_path / "api.sqlite3", namespace="api-test")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         assert client.get("/health").json() == {"status": "ok"}
         response = client.post(
             "/v1/ingest",
@@ -66,17 +66,17 @@ def test_api_rejects_unknown_fields_and_returns_health(tmp_path):
 
 def test_api_scopes_episode_lookup_to_namespace(tmp_path):
     database_path = tmp_path / "api.sqlite3"
-    with TestClient(create_app(Settings(database_path=database_path, namespace="one"))) as first_client:
+    with TestClient(create_app(_settings(database_path=database_path, namespace="one")), headers={"X-Memora-API-Key": API_TOKEN}) as first_client:
         response = first_client.post("/v1/ingest", json={"text": "Synthetic note."})
         episode_id = response.json()["episode_id"]
 
-    with TestClient(create_app(Settings(database_path=database_path, namespace="two"))) as second_client:
+    with TestClient(create_app(_settings(database_path=database_path, namespace="two")), headers={"X-Memora-API-Key": API_TOKEN}) as second_client:
         response = second_client.get(f"/v1/episodes/{episode_id}")
         assert response.status_code == 404
 
 
 def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
-    settings = Settings(database_path=tmp_path / "api.sqlite3", namespace="api-claims")
+    settings = _settings(database_path=tmp_path / "api.sqlite3", namespace="api-claims")
     text = 'Linus said: "I eat cakes."'
     start = text.index("I eat cakes")
     payload = {
@@ -102,7 +102,7 @@ def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
             }],
         }],
     }
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         created = client.post("/v1/ingest", json={"text": text})
         episode_id = created.json()["episode_id"]
         first = client.post(f"/v1/episodes/{episode_id}/extractions", json=payload)
@@ -118,8 +118,8 @@ def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
 
 
 def test_api_retrieve_returns_episode_context(tmp_path):
-    settings = Settings(database_path=tmp_path / "retrieve.sqlite3", namespace="api-retrieve")
-    with TestClient(create_app(settings)) as client:
+    settings = _settings(database_path=tmp_path / "retrieve.sqlite3", namespace="api-retrieve")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         stored = client.post(
             "/v1/ingest",
             json={"text": "Synthetic API note mentions Linus."},
@@ -143,8 +143,8 @@ def test_api_retrieve_returns_episode_context(tmp_path):
 
 
 def test_api_redaction_is_disabled_without_configured_operator_credentials(tmp_path):
-    settings = Settings(database_path=tmp_path / "redaction-disabled.sqlite3", namespace="api-redaction")
-    with TestClient(create_app(settings)) as client:
+    settings = _settings(database_path=tmp_path / "redaction-disabled.sqlite3", namespace="api-redaction")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         plan = client.post(
             "/v1/redactions",
             json={"target_kind": "episode", "target_id": "ep_missing", "reason_code": "subject_request"},
@@ -162,7 +162,7 @@ def test_api_redaction_is_disabled_without_configured_operator_credentials(tmp_p
 def test_api_redaction_requires_distinct_authenticated_operators(tmp_path):
     requester_token = "r" * 40
     approver_token = "a" * 40
-    settings = Settings(
+    settings = _settings(
         database_path=tmp_path / "redaction.sqlite3",
         namespace="api-redaction",
         redaction_operator_tokens=(("requester", requester_token), ("approver", approver_token)),
@@ -170,7 +170,7 @@ def test_api_redaction_requires_distinct_authenticated_operators(tmp_path):
     requester_headers = {"Authorization": f"Bearer {requester_token}"}
     approver_headers = {"Authorization": f"Bearer {approver_token}"}
 
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         stored = client.post("/v1/ingest", json={"text": "Synthetic API memory about Linus."})
         episode_id = stored.json()["episode_id"]
 
@@ -246,7 +246,7 @@ def test_api_enforces_maximum_in_flight_connections(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    settings = Settings(
+    settings = _settings(
         database_path=tmp_path / "capacity.sqlite3",
         namespace="capacity-test",
         max_in_flight=1,
@@ -262,7 +262,7 @@ def test_api_enforces_maximum_in_flight_connections(tmp_path, monkeypatch):
         return original_connect(database_path, active_settings)
 
     monkeypatch.setattr("memora.api.app.connect", blocked_connect)
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         with ThreadPoolExecutor(max_workers=1) as executor:
             first = executor.submit(client.get, "/health")
             assert entered.wait(timeout=2)
@@ -309,7 +309,7 @@ def test_provider_extract_endpoint_validates_and_stores_adapter_output(tmp_path)
                 },
             )
 
-    settings = Settings(database_path=tmp_path / "provider.sqlite3", namespace="provider-test")
+    settings = _settings(database_path=tmp_path / "provider.sqlite3", namespace="provider-test")
     with TestClient(create_app(settings, extraction_provider=FakeProvider()), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         stored = client.post("/v1/ingest", json={"text": 'Linus said "I eat cakes".'})
         episode_id = stored.json()["episode_id"]
@@ -327,8 +327,8 @@ def test_provider_extract_endpoint_validates_and_stores_adapter_output(tmp_path)
 
 
 def test_provider_extract_endpoint_fails_closed_when_unconfigured(tmp_path):
-    settings = Settings(database_path=tmp_path / "no-provider.sqlite3", namespace="no-provider")
-    with TestClient(create_app(settings)) as client:
+    settings = _settings(database_path=tmp_path / "no-provider.sqlite3", namespace="no-provider")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         stored = client.post("/v1/ingest", json={"text": "A synthetic note."})
         response = client.post(f"/v1/episodes/{stored.json()['episode_id']}/extract")
         assert response.status_code == 503
