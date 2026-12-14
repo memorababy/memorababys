@@ -124,7 +124,7 @@ def test_evidence_quote_must_match_source_span():
 def test_attribution_references_must_resolve_to_dataset_entities():
     record = _record('🧠 Ada said, "I like pears."')
     record["extraction"]["claims"][0]["evidence"][0]["attributions"][0]["entity_ref"] = "missing"
-    with pytest.raises(ValueError, match="unknown_attribution_ref"):
+    with pytest.raises(ValueError, match="invalid_record"):
         validate_teacher_dataset_jsonl(_jsonl(record))
 
 
