@@ -246,7 +246,18 @@ def main() -> int:
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
             os.replace(temporary_path, args.output)
-            print(json.dumps({"reviewed_this_session": reviewed, "presented_this_session": presented, "split_filter": args.split, "limit": args.limit, **asdict(review_report)}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "reviewed_this_session": reviewed,
+                        "presented_this_session": presented,
+                        "split_filter": args.split,
+                        "limit": args.limit,
+                        **asdict(review_report),
+                    },
+                    indent=2,
+                )
+            )
             return 0
         except (ValueError, OSError, EOFError) as exc:
             if temporary_path is not None:
