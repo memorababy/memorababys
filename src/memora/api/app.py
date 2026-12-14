@@ -141,6 +141,18 @@ def create_app(
 
     in_flight = BoundedSemaphore(active.max_in_flight)
 
+    def api_access_dependency(api_key: Annotated[str | None, Header(alias="X-Memora-API-Key")] = None) -> None:
+        if not active.api_access_tokens:
+            raise HTTPException(status_code=503, detail={"code": "api_auth_not_configured"})
+        if api_key is None or not active.accepts_api_token(api_key):
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "api_auth_required"},
+                headers={"WWW-Authenticate": "Memora"},
+            )
+
+    ApiAccess = Annotated[None, Depends(api_access_dependency)]
+
     def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
         if not in_flight.acquire(blocking=False):
             raise HTTPException(status_code=503, detail={"code": "capacity_exceeded"})
@@ -172,7 +184,7 @@ def create_app(
         return {"status": "ok"}
 
     @app.post("/v1/ingest", response_model=IngestResponse, status_code=201)
-    def ingest_endpoint(request: IngestRequest, connection: ConnectionDependency) -> IngestResponse:
+    def ingest_endpoint(request: IngestRequest, connection: ConnectionDependency, _api_access: ApiAccess) -> IngestResponse:
         try:
             result = ingest_text(
                 connection,
@@ -207,6 +219,7 @@ def create_app(
         request: ExtractionPayload,
         response: Response,
         connection: ConnectionDependency,
+        _api_access: ApiAccess,
     ) -> ExtractionResponse:
         try:
             result = store_extraction(connection, active, episode_id, request)
@@ -229,6 +242,7 @@ def create_app(
         episode_id: str,
         response: Response,
         connection: ConnectionDependency,
+        _api_access: ApiAccess,
     ) -> ProviderExtractionResponse:
         if extraction_provider is None:
             raise HTTPException(status_code=503, detail={"code": "extractor_not_configured"})
@@ -258,6 +272,7 @@ def create_app(
     def retrieve_endpoint(
         request: RetrieveRequest,
         connection: ConnectionDependency,
+        _api_access: ApiAccess,
     ) -> dict[str, Any]:
         try:
             result = retrieve_text(
@@ -277,6 +292,7 @@ def create_app(
     def create_redaction_plan(
         request: RedactionPlanRequest,
         connection: ConnectionDependency,
+        _api_access: ApiAccess,
         authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
         operator = _authenticated_redaction_operator(active, authorization)
@@ -298,6 +314,7 @@ def create_app(
         redaction_id: str,
         request: RedactionExecuteRequest,
         connection: ConnectionDependency,
+        _api_access: ApiAccess,
         authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
         operator = _authenticated_redaction_operator(active, authorization)
@@ -314,7 +331,7 @@ def create_app(
         return asdict(result)
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)
-    def get_episode_endpoint(episode_id: str, connection: ConnectionDependency) -> EpisodeResponse:
+    def get_episode_endpoint(episode_id: str, connection: ConnectionDependency, _api_access: ApiAccess) -> EpisodeResponse:
         episode = fetch_episode(connection, active, episode_id)
         if episode is None:
             raise HTTPException(status_code=404, detail={"code": "episode_not_found"})
