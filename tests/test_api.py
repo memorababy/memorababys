@@ -203,3 +203,65 @@ def test_api_enforces_maximum_in_flight_connections(tmp_path, monkeypatch):
             assert second.json()["detail"] == {"code": "capacity_exceeded"}
             release.set()
             assert first.result(timeout=5).status_code == 200
+
+
+
+def test_provider_extract_endpoint_validates_and_stores_adapter_output(tmp_path):
+    from memora.extractors import ProviderOutput
+
+    class FakeProvider:
+        provider_id = "fake-deepseek-1"
+
+        def extract(self, source_text):
+            quote = "I eat cakes"
+            start = source_text.index(quote)
+            return ProviderOutput(
+                extractor_name="deepseek.test",
+                extractor_version="mock-v1",
+                structured_output={
+                    "entities": [{
+                        "ref": "linus",
+                        "entity_type": "person",
+                        "name": "Linus",
+                        "mentions": [{"start_char": 0, "end_char": 5}],
+                    }],
+                    "claims": [{
+                        "subject_ref": "linus",
+                        "predicate_id": "has_attribute",
+                        "object_value": "eats cakes",
+                        "evidence": [{
+                            "start_char": start,
+                            "end_char": start + len(quote),
+                            "quote": quote,
+                            "mode": "stated",
+                            "extraction_confidence": 0.9,
+                            "attributions": [{"entity_ref": "linus", "act": "said"}],
+                        }],
+                    }],
+                },
+            )
+
+    settings = Settings(database_path=tmp_path / "provider.sqlite3", namespace="provider-test")
+    with TestClient(create_app(settings, extraction_provider=FakeProvider())) as client:
+        stored = client.post("/v1/ingest", json={"text": 'Linus said "I eat cakes".'})
+        episode_id = stored.json()["episode_id"]
+
+        response = client.post(f"/v1/episodes/{episode_id}/extract")
+        assert response.status_code == 201
+        payload = response.json()
+        assert payload["extractor_name"] == "deepseek.test"
+        assert payload["extractor_version"] == "mock-v1"
+        assert payload["stats"]["claims_created"] == 1
+
+        duplicate = client.post(f"/v1/episodes/{episode_id}/extract")
+        assert duplicate.status_code == 200
+        assert duplicate.json()["created"] is False
+
+
+def test_provider_extract_endpoint_fails_closed_when_unconfigured(tmp_path):
+    settings = Settings(database_path=tmp_path / "no-provider.sqlite3", namespace="no-provider")
+    with TestClient(create_app(settings)) as client:
+        stored = client.post("/v1/ingest", json={"text": "A synthetic note."})
+        response = client.post(f"/v1/episodes/{stored.json()['episode_id']}/extract")
+        assert response.status_code == 503
+        assert response.json()["detail"] == {"code": "extractor_not_configured"}
