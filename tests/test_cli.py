@@ -24,4 +24,4 @@ def test_cli_init_then_check_uses_requested_database(tmp_path, monkeypatch, caps
 def test_cli_version_is_machine_readable(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["memora", "version"])
     assert main() == 0
-    assert capsys.readouterr().out.strip() == '"0.1.0"'
+    assert capsys.readouterr().out.strip() == "0.1.0"
