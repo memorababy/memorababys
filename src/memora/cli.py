@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
-from memora.backup import BackupError, BackupReport, create_backup, prune_backups, restore_backup, verify_backup
+from memora.backup import BackupReport, create_backup, prune_backups, restore_backup, verify_backup
 from memora.config import Settings
 from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
