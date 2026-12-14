@@ -43,6 +43,15 @@ memora teacher-data-review --input training/seed/proposed.jsonl --output trainin
 
 The command prompts for the reviewer secret without echoing it. It displays the exact source text and proposed extraction, then requires an explicit accept, reject, or skip decision for each proposed record. It writes a new output file atomically and leaves the original proposal file unchanged.
 
+Use `--split` to review one partition at a time and `--limit` to cap the number of proposals shown in one session:
+
+```bash
+memora teacher-data-review --input training/seed/proposed.jsonl --output artifacts/review-validation.jsonl --split validation
+memora teacher-data-review --input artifacts/review-validation.jsonl --output artifacts/review-train-batch-1.jsonl --split train --limit 10
+```
+
+The output contains the entire dataset, including untouched splits and proposals. For another session, use the previous output as the next input and choose a new output path; existing output files are never overwritten. Skipped proposals remain pending and will be shown again in a later session.
+
 A signature binds the decision, reviewer ID, review timestamp, source text and hash, dataset split, teacher metadata, and complete extraction payload. Editing any of those fields after review invalidates the signature. To correct a label, edit a proposal first and then review/sign the corrected version.
 
 ## Validate
@@ -56,7 +65,7 @@ The validator checks JSONL structure, source hashes, synthetic-only marking, exa
 
 Only signed, accepted records in the train split are training eligible. Signed, accepted validation/test records are evaluation-only. Proposed or rejected records are never eligible. A review signature proves possession of a configured secret, not that an annotation is objectively true or that the reviewer carefully inspected it. The person using the review command must compare the extraction with the original source and check speaker attribution, polarity, hedging, time, entity identity and omissions.
 
-Never add private conversation logs, personal memory databases, API keys, reviewer secrets, bearer tokens or real personal data to this public repository. Keep private corpora and credentials outside GitHub. The current ten examples remain proposals; no MEMORA model has been trained from them.
+Never add private conversation logs, personal memory databases, API keys, reviewer secrets, bearer tokens or real personal data to this public repository. Keep private corpora and credentials outside GitHub. All 50 examples remain proposals; no MEMORA model has been trained from them.
 
 
 ## Export model-ready examples

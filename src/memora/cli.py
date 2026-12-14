@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     review = subparsers.add_parser("teacher-data-review", help="interactively approve or reject teacher-proposed labels")
     review.add_argument("--input", type=Path, required=True)
     review.add_argument("--output", type=Path, required=True)
+    review.add_argument("--split", choices=("train", "validation", "test"))
+    review.add_argument("--limit", type=int, help="maximum number of proposals to present in this session")
 
     export = subparsers.add_parser("teacher-data-export", help="export only signed accepted records for one split")
     export.add_argument("--input", type=Path, required=True)
@@ -186,15 +188,23 @@ def main() -> int:
                 raise ValueError("review_output_must_not_overwrite_input")
             if args.output.exists():
                 raise ValueError("review_output_already_exists")
+            if args.limit is not None and args.limit < 1:
+                raise ValueError("review_limit_must_be_positive")
 
             original = args.input.read_text(encoding="utf-8")
             validate_teacher_dataset_jsonl(original, tokens)
             records = [json.loads(line) for line in original.splitlines() if line.strip()]
             reviewed = 0
+            presented = 0
 
             for record in records:
                 if record["annotation_status"] != "proposed":
                     continue
+                if args.split is not None and record["split"] != args.split:
+                    continue
+                if args.limit is not None and presented >= args.limit:
+                    break
+                presented += 1
                 print()
                 print(f"EXAMPLE: {record['example_id']} | split={record['split']} | teacher={record['teacher_id']}")
                 print("SOURCE TEXT:")
@@ -236,7 +246,18 @@ def main() -> int:
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
             os.replace(temporary_path, args.output)
-            print(json.dumps({"reviewed_this_session": reviewed, **asdict(review_report)}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "reviewed_this_session": reviewed,
+                        "presented_this_session": presented,
+                        "split_filter": args.split,
+                        "limit": args.limit,
+                        **asdict(review_report),
+                    },
+                    indent=2,
+                )
+            )
             return 0
         except (ValueError, OSError, EOFError) as exc:
             if temporary_path is not None:
