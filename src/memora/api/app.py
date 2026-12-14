@@ -1,7 +1,6 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
 from __future__ import annotations
 
-import hmac
 import sqlite3
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
@@ -109,18 +108,14 @@ def _authenticated_redaction_operator(settings: Settings, authorization: str | N
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    matched_operator: str | None = None
-    for operator, configured_token in settings.redaction_operator_tokens:
-        if hmac.compare_digest(token, configured_token):
-            matched_operator = operator
-
-    if matched_operator is None:
+    operator = settings.operator_for_redaction_token(token)
+    if operator is None:
         raise HTTPException(
             status_code=401,
             detail={"code": "invalid_redaction_credentials"},
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return matched_operator
+    return operator
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
