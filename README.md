@@ -4,7 +4,7 @@
 
 ## Current status
 
-The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. The synthetic corpus currently contains 20 teacher-proposed examples; all remain pending review, so there are zero approved training labels. The teacher prompt and evaluator are implemented, but no MEMORA student weights have been trained and no semantic embedding model is selected. Training is deliberately gated on independently reviewed labels and held-out evaluation.
+The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. The synthetic corpus currently contains 50 teacher-proposed examples; all remain pending review, so there are zero approved training labels. The teacher prompt and evaluator are implemented, but no MEMORA student weights have been trained and no semantic embedding model is selected. Training is deliberately gated on independently reviewed labels and held-out evaluation.
 
 ## Requirements
 
