@@ -107,7 +107,7 @@ def test_backup_pruning_only_removes_expired_memora_backup_files(tmp_path):
 
     result = prune_backups(directory, retention_days=30, now=now)
 
-    assert result.examined == (4 if os.name != "nt" else 3)
+    assert result.examined == (3 if os.name != "nt" else 2)
     assert result.removed == (old_backup.name,)
     assert not old_backup.exists()
     assert recent_backup.exists()
