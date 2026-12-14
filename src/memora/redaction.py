@@ -961,8 +961,6 @@ def replay_redaction_ledger(
         records.append(entry)
         previous = digest
 
-    replayed = already_present = target_absent = 0
-    replay_ids: list[str] = []
     connection.execute("BEGIN IMMEDIATE")
     try:
         replayed = already_present = target_absent = 0
@@ -1000,7 +998,7 @@ def replay_redaction_ledger(
                     replay_ids.append(redaction_id)
                     continue
                 raise RedactionError("ledger redaction ID conflicts with an existing record")
-    
+
             kind = cast(TargetKind, str(entry["target_kind"]))
             target_id = str(entry["target_id"])
             target_ids = tuple(str(item) for item in entry["target_ids"])
@@ -1029,7 +1027,7 @@ def replay_redaction_ledger(
             if not present:
                 target_absent += 1
                 continue
-    
+
             plan = plan_redaction(
                 connection,
                 settings,
@@ -1052,8 +1050,8 @@ def replay_redaction_ledger(
             )
             replayed += 1
             replay_ids.append(redaction_id)
-    
-    
+
+
         from memora.storage.integrity import check_database
 
         report = check_database(connection)
