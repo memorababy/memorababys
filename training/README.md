@@ -71,3 +71,26 @@ memora teacher-data-export --input training/seed/reviewed.jsonl --output trainin
 Use `--split test` only for final evaluation. The exporter validates all review signatures and evidence first, then includes only signed `accepted` records in the requested split. It excludes proposed and rejected records and refuses to create an empty export. Each output row has `input_text` and a structured `target`; it deliberately omits reviewer credentials and signatures. The format is model/provider neutral and does not assume a specific neural architecture.
 
 The current starter corpus has no accepted annotations, so all three export commands will refuse to create a training/evaluation file until a reviewer has approved at least one example in that split. That is intentional; do not bypass the gate by manually changing the status field.
+
+## Evaluate a student model
+
+The evaluator compares student predictions with signed, accepted validation or test records only. It refuses the training split, unsigned labels, unknown example IDs, duplicate predictions, malformed extraction payloads and evidence quotes that do not match the source text.
+
+Each prediction JSONL line has exactly this shape:
+
+```json
+{"example_id":"seed-001","extraction":{"entities":[],"claims":[]}}
+```
+
+The extraction object contains only `entities` and `claims`, matching the provider-neutral model output contract. Do not include extractor metadata, reviewer data or signatures.
+
+Run evaluation with the same reviewer credentials used to verify the accepted labels:
+
+```bash
+memora teacher-data-evaluate --dataset training/seed/reviewed.jsonl --predictions artifacts/student/validation.jsonl --split validation
+memora teacher-data-evaluate --dataset training/seed/reviewed.jsonl --predictions artifacts/student/test.jsonl --split test
+```
+
+The report includes micro-precision/recall/F1 for entity mentions, claim cores and exact evidence spans, plus accuracy for polarity, temporal values, assertion mode, hedging and attribution chains. Missing predictions count as abstentions. Use validation results for model selection; reserve the test split for final reporting and do not tune on it.
+
+The current corpus contains no signed accepted labels, so evaluation is intentionally unavailable until a reviewer has curated examples in the requested split.
