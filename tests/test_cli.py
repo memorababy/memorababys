@@ -27,7 +27,7 @@ def test_cli_version_is_machine_readable(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "0.1.0"
 
 
-def test_cli_redaction_plan_execute_and_ledger(tmp_path, monkeypatch, capsys):
+def test_cli_redaction_prompts_for_distinct_operator_tokens(tmp_path, monkeypatch, capsys):
     from memora.config import Settings
     from memora.ingest import ingest_text
     from memora.storage.db import connect
@@ -35,6 +35,13 @@ def test_cli_redaction_plan_execute_and_ledger(tmp_path, monkeypatch, capsys):
     database_path = tmp_path / "cli-redaction.sqlite3"
     settings = Settings(database_path=database_path, namespace="cli-redaction")
     monkeypatch.setenv("MEMORA_NAMESPACE", "cli-redaction")
+    requester_token = "r" * 40
+    approver_token = "a" * 40
+    export_token = requester_token
+    monkeypatch.setenv(
+        "MEMORA_REDACTION_OPERATOR_TOKENS",
+        '{"requester":"' + requester_token + '","approver":"' + approver_token + '"}',
+    )
     from memora.startup import initialize
 
     initialize(database_path, settings)
@@ -42,19 +49,22 @@ def test_cli_redaction_plan_execute_and_ledger(tmp_path, monkeypatch, capsys):
         episode = ingest_text(connection, settings, "Synthetic CLI memory.")  # type: ignore[arg-type]
         episode_id = episode.episode_id
 
+    supplied_tokens = iter([requester_token, approver_token, export_token])
+    monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: next(supplied_tokens))
+
     monkeypatch.setattr("sys.argv", [
         "memora", "--database", str(database_path), "redaction-plan",
         "--target-kind", "episode", "--target-id", episode_id,
-        "--reason-code", "subject_request", "--requested-by", "operator",
+        "--reason-code", "subject_request",
     ])
     assert main() == 0
     plan = json.loads(capsys.readouterr().out)
+    assert plan["status"] == "planned"
 
     monkeypatch.setattr("sys.argv", [
         "memora", "--database", str(database_path), "redaction-execute",
         "--redaction-id", plan["redaction_id"],
         "--expected-plan-sha256", plan["plan_sha256"],
-        "--approved-by", "approver",
     ])
     assert main() == 0
     assert json.loads(capsys.readouterr().out)["status"] == "completed"
@@ -67,3 +77,13 @@ def test_cli_redaction_plan_execute_and_ledger(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["entries"] == 1
     assert ledger.exists()
     assert "Synthetic CLI memory" not in ledger.read_text(encoding="utf-8")
+
+
+def test_cli_redaction_refuses_unconfigured_credentials(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MEMORA_REDACTION_OPERATOR_TOKENS", "{}")
+    monkeypatch.setattr("sys.argv", [
+        "memora", "--database", str(tmp_path / "disabled.sqlite3"), "redaction-export-ledger",
+        "--output", str(tmp_path / "ledger.jsonl"),
+    ])
+    assert main() == 2
+    assert json.loads(capsys.readouterr().err) == {"status": "error", "code": "RedactionError"}
