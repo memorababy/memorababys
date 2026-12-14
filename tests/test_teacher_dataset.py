@@ -265,7 +265,7 @@ def test_rejected_signed_examples_are_never_training_eligible():
 def test_reviewer_credentials_must_be_long_and_unique():
     from memora.teacher_dataset import validate_reviewer_tokens
 
-    with pytest.raises(ValueError, match="at_least_32"):
+    with pytest.raises(ValueError, match="between_32_and_512"):
         validate_reviewer_tokens({"reviewer": "short"})
     shared = "shared-secret-" + "x" * 40
     with pytest.raises(ValueError, match="unique"):
