@@ -105,7 +105,7 @@ def main() -> int:
 
 
     if args.command == "teacher-data-export":
-        temporary_path: Path | None = None
+        export_temporary_path: Path | None = None
         try:
             if args.input.resolve() == args.output.resolve():
                 raise ValueError("export_output_must_not_overwrite_input")
@@ -124,11 +124,11 @@ def main() -> int:
                 suffix=".tmp",
                 delete=False,
             ) as temporary_file:
-                temporary_path = Path(temporary_file.name)
+                export_temporary_path = Path(temporary_file.name)
                 temporary_file.write(output_content)
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
-            os.replace(temporary_path, args.output)
+            os.replace(export_temporary_path, args.output)
             print(json.dumps({
                 "status": "ok",
                 "split": args.split,
@@ -137,8 +137,8 @@ def main() -> int:
             }, indent=2))
             return 0
         except (ValueError, OSError) as exc:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+            if export_temporary_path is not None:
+                export_temporary_path.unlink(missing_ok=True)
             print(
                 json.dumps({"status": "error", "code": "dataset_export_failed", "detail": str(exc)}),
                 file=sys.stderr,
