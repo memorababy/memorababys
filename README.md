@@ -57,6 +57,7 @@ The current HTTP routes are:
 - `POST /v1/ingest` — store one synthetic text episode.
 - `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
+- `POST /v1/episodes/{episode_id}/extract` — call an injected provider adapter; returns 503 if no provider is configured.
 - `POST /v1/retrieve` — return lexical episode/claim matches with source evidence and bounded explicit-link expansion.
 - `POST /v1/redactions` — create a non-destructive redaction plan and return its review hash/counts.
 - `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, approved by a different operator than the requester.

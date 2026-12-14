@@ -11,6 +11,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from memora.claims import ExtractionPayload, store_extraction
 from memora.config import Settings
+from memora.extractors import (
+    ExtractionProvider,
+    ExtractionProviderError,
+    run_provider_extraction,
+)
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
 from memora.redaction import RedactionError, execute_redaction, plan_redaction
 from memora.retrieve import retrieve_text
@@ -67,6 +72,11 @@ class ExtractionResponse(BaseModel):
     stats: dict[str, Any]
 
 
+class ProviderExtractionResponse(ExtractionResponse):
+    extractor_name: str
+    extractor_version: str
+
+
 class IngestResponse(BaseModel):
     episode_id: str
     extraction_run_id: str
@@ -91,7 +101,10 @@ class EpisodeResponse(BaseModel):
     segments: list[SegmentResponse]
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    extraction_provider: ExtractionProvider | None = None,
+) -> FastAPI:
     active = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -118,8 +131,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="MEMORA",
         version="0.1.0",
         description=(
-            "A provenance-first memory component. It stores synthetic text and validates "
-            "caller-supplied claims; it does not infer facts from raw text."
+            "A provenance-first memory component. It stores synthetic text, validates caller-supplied "
+            "claims and can call an injected external extraction provider."
         ),
         lifespan=lifespan,
     )
@@ -179,6 +192,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             extraction_run_id=result.extraction_run_id,
             created=result.created,
             stats=result.stats,
+        )
+
+    @app.post(
+        "/v1/episodes/{episode_id}/extract",
+        response_model=ProviderExtractionResponse,
+    )
+    def provider_extract_endpoint(
+        episode_id: str,
+        response: Response,
+        connection: ConnectionDependency,
+    ) -> ProviderExtractionResponse:
+        if extraction_provider is None:
+            raise HTTPException(status_code=503, detail={"code": "extractor_not_configured"})
+        try:
+            result = run_provider_extraction(
+                connection,
+                active,
+                episode_id,
+                extraction_provider,
+            )
+        except ExtractionProviderError as exc:
+            if exc.code == "episode_not_found":
+                raise HTTPException(status_code=404, detail={"code": exc.code}) from exc
+            if exc.code == "provider_call_failed":
+                raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
+            raise HTTPException(status_code=422, detail={"code": exc.code}) from exc
+        response.status_code = 201 if result.extraction.created else 200
+        return ProviderExtractionResponse(
+            extraction_run_id=result.extraction.extraction_run_id,
+            created=result.extraction.created,
+            stats=result.extraction.stats,
+            extractor_name=result.extractor_name,
+            extractor_version=result.extractor_version,
         )
 
     @app.post("/v1/retrieve")
