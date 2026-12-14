@@ -65,7 +65,7 @@ The validator checks JSONL structure, source hashes, synthetic-only marking, exa
 
 Only signed, accepted records in the train split are training eligible. Signed, accepted validation/test records are evaluation-only. Proposed or rejected records are never eligible. A review signature proves possession of a configured secret, not that an annotation is objectively true or that the reviewer carefully inspected it. The person using the review command must compare the extraction with the original source and check speaker attribution, polarity, hedging, time, entity identity and omissions.
 
-Never add private conversation logs, personal memory databases, API keys, reviewer secrets, bearer tokens or real personal data to this public repository. Keep private corpora and credentials outside GitHub. The current ten examples remain proposals; no MEMORA model has been trained from them.
+Never add private conversation logs, personal memory databases, API keys, reviewer secrets, bearer tokens or real personal data to this public repository. Keep private corpora and credentials outside GitHub. All 50 examples remain proposals; no MEMORA model has been trained from them.
 
 
 ## Export model-ready examples
