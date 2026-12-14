@@ -349,3 +349,26 @@ def test_training_export_refuses_empty_or_invalid_splits():
             split="development",  # type: ignore[arg-type]
             reviewer_tokens={"human-reviewer-1": token},
         )
+
+
+
+def test_dataset_rejects_duplicate_json_object_keys():
+    with pytest.raises(ValueError, match="line_1_invalid_json"):
+        validate_teacher_dataset_jsonl('{"schema_version":1,"schema_version":1}')
+
+
+def test_dataset_rejects_nonstandard_json_constants():
+    record = _record('🧠 Ada said, "I like pears."')
+    encoded = json.dumps(record, ensure_ascii=False).replace('"likes pears"', "NaN")
+    with pytest.raises(ValueError, match="line_1_invalid_json"):
+        validate_teacher_dataset_jsonl(encoded)
+
+
+def test_dataset_rejects_oversized_jsonl_lines():
+    with pytest.raises(ValueError, match="line_1_exceeds_5_mib_limit"):
+        validate_teacher_dataset_jsonl(" " * (5 * 1024 * 1024 + 1))
+
+
+def test_dataset_rejects_excessive_line_count():
+    with pytest.raises(ValueError, match="dataset_exceeds_10000_lines"):
+        validate_teacher_dataset_jsonl("\n".join([" "] * 10_001))
