@@ -1,6 +1,6 @@
 # Teacher-proposed dataset
 
-This is MEMORA's single canonical **synthetic-only** teacher dataset. Its signed review and split-specific export are the only supported path from teacher proposals to model-ready records. The seed file contains 20 fictional proposals covering direct statements, employment, membership, negation, reported speech, ambiguous pronouns, hedging, jokes, same-name entity ambiguity, changes over time, event participation, multiple subjects, beliefs, questions and hypotheticals. The split allocation is 12 train, 4 validation and 4 test examples; all remain pending review.
+This is MEMORA's single canonical **synthetic-only** teacher dataset. Its signed review and split-specific export are the only supported path from teacher proposals to model-ready records. The seed file contains 50 fictional proposals covering direct statements, employment, membership, location, event participation, negation, reported speech, ambiguous pronouns, hedging, jokes, same-name entities, historical changes, relative time, multiple subjects, beliefs, questions and hypotheticals. The split allocation is 30 train, 10 validation and 10 test examples; all remain pending review.
 
 Every seed annotation is marked `proposed`. That status is deliberate: these are AI-generated proposals, not gold labels. A proposal becomes training-eligible only after a reviewer uses the interactive review command and signs the exact annotation with a private reviewer credential.
 
