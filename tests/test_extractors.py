@@ -112,6 +112,10 @@ def test_prompt_json_escapes_quotes_and_treats_source_as_untrusted():
     assert json.dumps(source, ensure_ascii=False) in prompt
     assert "untrusted data" in prompt
     assert "Python Unicode character offsets" in prompt
+    assert "Questions do not establish facts" in prompt
+    assert "reported evidence requires at least two ordered attributions" in prompt
+    assert "has_attribute requires object_value" in prompt
+    assert "never invent a calendar date" in prompt
 
 
 def test_provider_pool_rotates_and_enforces_per_instance_cooldown():
