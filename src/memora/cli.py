@@ -109,6 +109,15 @@ def _publish_new_file(temporary_path: Path, output_path: Path, *, conflict_error
     temporary_path.unlink()
 
 
+def _backup_report_payload(report) -> dict[str, object]:
+    payload = asdict(report)
+    payload["integrity"] = {
+        "ok": report.integrity.ok,
+        "problems": list(report.integrity.problems),
+    }
+    return payload
+
+
 def _prompt_redaction_operator(settings: Settings) -> str:
     """Read a bearer secret without echoing it and return its trusted identity."""
     if not settings.redaction_operator_tokens:
@@ -306,7 +315,7 @@ def main() -> int:
         if args.command == "backup-create":
             initialize(database_path, settings)
             report = create_backup(database_path, args.directory, settings)
-            print(json.dumps(asdict(report), indent=2))
+            print(json.dumps(_backup_report_payload(report), indent=2))
             return 0
 
         if args.command == "backup-verify":
