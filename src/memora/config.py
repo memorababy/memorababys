@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -55,6 +56,14 @@ class Settings:
                 raise ValueError("redaction operator IDs and tokens must be unique")
             seen_operators.add(operator)
             seen_tokens.add(token)
+
+    def operator_for_redaction_token(self, token: str) -> str | None:
+        """Return the trusted operator ID for a configured token, if any."""
+        matched_operator: str | None = None
+        for operator, configured_token in self.redaction_operator_tokens:
+            if hmac.compare_digest(token, configured_token):
+                matched_operator = operator
+        return matched_operator
 
     @classmethod
     def from_env(cls) -> Settings:
