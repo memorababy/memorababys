@@ -269,7 +269,7 @@ def export_accepted_teacher_data_jsonl(
             "group_id": record.group_id,
             "split": record.split,
             "input_text": record.source_text,
-            "target": record.extraction.model_dump(mode="json"),
+            "target": record.extraction.model_dump(mode="json", include={"entities", "claims"}),
         }
         exported.append(
             json.dumps(
