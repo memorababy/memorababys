@@ -8,7 +8,10 @@ import pytest
 
 from memora.teacher_dataset import (
     export_accepted_teacher_data_jsonl,
+    reviewer_id_for_token,
+    reviewer_tokens_from_env,
     sign_teacher_dataset_record,
+    validate_reviewer_tokens,
     validate_teacher_dataset_jsonl,
 )
 
@@ -407,3 +410,36 @@ def test_teacher_batch_two_preserves_negation_attribution_uncertainty_and_noncla
 
     hypothetical = by_id["seed-020"]["extraction"]["claims"][0]["evidence"][0]
     assert hypothetical["mode"] == "hypothetical"
+
+
+
+def test_reviewer_token_lookup_supports_unicode_secrets_without_string_compare_errors():
+    token = "秘密のレビュー担当者-" + "é" * 32
+    tokens = {"reviewer-unicode": token}
+    assert reviewer_id_for_token(tokens, token) == "reviewer-unicode"
+    assert reviewer_id_for_token(tokens, token + "x") is None
+
+
+def test_reviewer_token_lookup_rejects_non_text_input():
+    with pytest.raises(ValueError, match="reviewer_token_must_be_text"):
+        reviewer_id_for_token({"reviewer": "x" * 32}, None)  # type: ignore[arg-type]
+
+
+def test_reviewer_credentials_have_a_bounded_length():
+    with pytest.raises(ValueError, match="between_32_and_512"):
+        validate_reviewer_tokens({"reviewer": "x" * 513})
+
+
+def test_reviewer_environment_rejects_duplicate_json_keys(monkeypatch):
+    monkeypatch.setenv(
+        "MEMORA_DATASET_REVIEWER_TOKENS",
+        '{"reviewer":"first-secret-123456789012345678901234567890","reviewer":"second-secret-123456789012345678901234567890"}',
+    )
+    with pytest.raises(ValueError, match="strict_JSON_object"):
+        reviewer_tokens_from_env()
+
+
+def test_reviewer_environment_rejects_nonstandard_json_constants(monkeypatch):
+    monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", '{"reviewer":NaN}')
+    with pytest.raises(ValueError, match="strict_JSON_object"):
+        reviewer_tokens_from_env()
