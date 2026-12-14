@@ -363,3 +363,15 @@ def test_api_data_routes_reject_missing_and_invalid_client_tokens(tmp_path):
         assert invalid.status_code == 401
         assert missing.json()["detail"] == {"code": "api_auth_required"}
         assert invalid.json()["detail"] == {"code": "api_auth_required"}
+
+
+def test_unauthenticated_requests_are_rejected_before_opening_database(tmp_path, monkeypatch):
+    settings = _settings(database_path=tmp_path / "api-auth-order.sqlite3", namespace="api-auth-order")
+
+    def unexpected_connection(*_args, **_kwargs):
+        raise AssertionError("unauthenticated request opened a database connection")
+
+    monkeypatch.setattr("memora.api.app.connect", unexpected_connection)
+    with TestClient(create_app(settings)) as client:
+        response = client.post("/v1/ingest", json={"text": "Must not reach storage."})
+        assert response.status_code == 401
