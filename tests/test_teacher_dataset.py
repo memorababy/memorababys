@@ -161,12 +161,15 @@ def test_committed_seed_corpus_is_valid_but_not_training_ready():
     dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
     report = validate_teacher_dataset_jsonl(dataset_path.read_text(encoding="utf-8"))
 
-    assert report.records == 10
-    assert report.proposed == 10
+    assert report.records == 20
+    assert report.proposed == 20
     assert report.accepted == 0
+    assert report.train == 12
+    assert report.validation == 4
+    assert report.test == 4
     assert report.training_eligible == 0
     assert report.evaluation_eligible == 0
-    assert report.unique_groups == 10
+    assert report.unique_groups == 20
 
 def test_seed_annotations_preserve_hedging_hypotheticals_and_ambiguity():
     dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
@@ -372,3 +375,35 @@ def test_dataset_rejects_oversized_jsonl_lines():
 def test_dataset_rejects_excessive_line_count():
     with pytest.raises(ValueError, match="dataset_exceeds_10000_lines"):
         validate_teacher_dataset_jsonl("\n".join([" "] * 10_001))
+
+
+
+def test_teacher_batch_two_preserves_negation_attribution_uncertainty_and_nonclaims():
+    dataset_path = Path(__file__).resolve().parents[1] / "training" / "seed" / "proposed.jsonl"
+    records = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines()]
+    by_id = {record["example_id"]: record for record in records}
+
+    reported = by_id["seed-012"]["extraction"]["claims"][0]["evidence"][0]
+    assert reported["mode"] == "reported"
+    assert [item["entity_ref"] for item in reported["attributions"]] == [None, "jules"]
+
+    negated = by_id["seed-013"]["extraction"]["claims"][0]
+    assert negated["polarity"] == "negated"
+
+    multi_claims = by_id["seed-014"]["extraction"]["claims"]
+    assert {claim["subject_ref"] for claim in multi_claims} == {"tess", "uma"}
+
+    historical = by_id["seed-015"]["extraction"]["claims"][0]
+    assert historical["valid_from"] == "2020"
+    assert historical["object_value"] == "moved from Kyoto to Osaka"
+
+    believed = by_id["seed-016"]["extraction"]["claims"][0]["evidence"][0]
+    assert believed["mode"] == "believed"
+    assert believed["hedged"] is True
+
+    assert by_id["seed-017"]["extraction"]["claims"] == []
+    assert by_id["seed-018"]["extraction"]["claims"] == []
+    assert by_id["seed-019"]["extraction"]["claims"] == []
+
+    hypothetical = by_id["seed-020"]["extraction"]["claims"][0]["evidence"][0]
+    assert hypothetical["mode"] == "hypothetical"
