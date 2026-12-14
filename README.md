@@ -6,7 +6,7 @@
 
 Milestones 1–5 are merged into `main`: the foundation, synthetic text storage, validated caller-supplied claims/evidence, bounded lexical retrieval, and two-phase redaction with a privacy-minimized replay ledger.
 
-The current system still accepts synthetic data only. It includes no neural extraction or semantic embedding model. The next hardening work is adding authenticated operator identities to the destructive redaction API and strengthening replay/operational guarantees.
+The current system still accepts synthetic data only. It includes no neural extraction or semantic embedding model. The current hardening branch adds authenticated operator identities to the destructive redaction API and CLI.
 
 ## Requirements
 
@@ -57,7 +57,7 @@ The current HTTP routes are:
 - `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
 - `POST /v1/retrieve` — return lexical episode/claim matches with source evidence and bounded explicit-link expansion.
-- `POST /v1/redactions` — create a non-destructive redaction plan. In the hardened API, the requester identity is derived from an operator bearer token.
+- `POST /v1/redactions` — create a non-destructive redaction plan. The requester identity is derived from an operator bearer token.
 - `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, authenticated as a different configured operator.
 
 ## Safety during development
@@ -69,7 +69,7 @@ The current HTTP routes are:
 
 ## Architecture
 
-See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
+See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting them. Search and neural capabilities are replaceable adapters.
 
 ## Redaction operations
 
@@ -86,7 +86,7 @@ export MEMORA_REDACTION_OPERATOR_TOKENS='{"operator-a":"replace-with-a-long-rand
 
 Send the relevant token in the HTTP `Authorization: Bearer <token>` header. With no tokens configured, both redaction API routes return `503` and remain disabled. A token is mapped to exactly one operator identity; the request body cannot choose or impersonate that identity. Store the two credentials separately and restrict access to the process environment and deployment host. If one person can read both secrets, the application cannot guarantee independent human approval.
 
-The CLI redaction commands are local administrative operations. Protect shell access, database files, backups and the host with operating-system permissions; the API bearer-token gate does not authenticate local CLI users.
+The local CLI also prompts for the operator token without echoing it. It derives the same trusted identity from the configured token map; operator names cannot be supplied as command-line arguments. Protect shell access, database files, backups and the host. The API bearer-token gate does not authenticate ordinary ingest/retrieval routes, and local system administrators can access configured secrets; do not expose this development service to an untrusted network.
 
 The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not memory text, evidence quotes or names. Its hash chain detects accidental corruption but is not a digital signature; keep the ledger in separately protected storage and backups. Replay validates the complete ledger's structure and hash chain before applying entries.
 
