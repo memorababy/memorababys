@@ -269,3 +269,28 @@ def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypa
     assert row["example_id"] == "export-cli-1"
     assert "review" not in row
     assert "signature" not in exported
+
+
+
+def test_cli_review_refuses_to_overwrite_existing_output(tmp_path, monkeypatch, capsys):
+    reviewer_token = "private-reviewer-token-" + "r" * 40
+    monkeypatch.setenv(
+        "MEMORA_DATASET_REVIEWER_TOKENS",
+        json.dumps({"reviewer-one": reviewer_token}),
+    )
+    monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: reviewer_token)
+    source_path = tmp_path / "proposed.jsonl"
+    source_path.write_text("{}" + chr(10), encoding="utf-8")
+    output_path = tmp_path / "reviewed.jsonl"
+    original_output = "keep this existing file unchanged"
+    output_path.write_text(original_output, encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "teacher-data-review", "--input", str(source_path), "--output", str(output_path)],
+    )
+
+    assert main() == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "dataset_review_failed"
+    assert error["detail"] == "review_output_already_exists"
+    assert output_path.read_text(encoding="utf-8") == original_output
