@@ -4,7 +4,7 @@
 
 ## Current status
 
-Milestones 1–10 are in `main`: the storage/retrieval foundation, authenticated two-person redaction, atomic redaction-ledger replay, runtime limits, synthetic benchmarks, provider-neutral extraction, signed teacher-data review, and accepted-only split-specific export. The system remains synthetic-only. The teacher workflow can curate model-ready examples, but no MEMORA model weights have been trained and no semantic embedding model is selected yet.
+The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. The synthetic corpus currently contains 20 teacher-proposed examples; all remain pending review, so there are zero approved training labels. The teacher prompt and evaluator are implemented, but no MEMORA student weights have been trained and no semantic embedding model is selected. Training is deliberately gated on independently reviewed labels and held-out evaluation.
 
 ## Requirements
 
