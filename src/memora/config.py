@@ -7,8 +7,17 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Any
 from pathlib import Path
+from typing import Any
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("JSON objects must not contain duplicate keys")
+        result[key] = value
+    return result
 
 
 @dataclass(frozen=True, slots=True)
