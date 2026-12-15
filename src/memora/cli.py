@@ -11,6 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
+from memora.backup import BackupReport, create_backup, prune_backups, restore_backup, verify_backup
 from memora.config import Settings
 from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
@@ -39,6 +40,20 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("init-db", help="check SQLite, apply migrations and initialize the database")
     subparsers.add_parser("check", help="run SQLite and MEMORA integrity checks")
     subparsers.add_parser("version", help="print the MEMORA version")
+
+    backup_create = subparsers.add_parser("backup-create", help="create a verified SQLite snapshot")
+    backup_create.add_argument("--directory", type=Path, default=Path("data/backups"))
+
+    backup_verify = subparsers.add_parser("backup-verify", help="verify a SQLite backup without modifying it")
+    backup_verify.add_argument("--input", type=Path, required=True)
+
+    backup_restore = subparsers.add_parser("backup-restore", help="restore a verified backup into a new database file")
+    backup_restore.add_argument("--input", type=Path, required=True)
+    backup_restore.add_argument("--output", type=Path, required=True)
+
+    backup_prune = subparsers.add_parser("backup-prune", help="prune expired MEMORA backups")
+    backup_prune.add_argument("--directory", type=Path, default=Path("data/backups"))
+    backup_prune.add_argument("--retention-days", type=int)
 
     teacher = subparsers.add_parser("teacher-data-validate", help="validate a synthetic teacher dataset JSONL file")
     teacher.add_argument("--input", type=Path, required=True)
@@ -92,6 +107,15 @@ def _publish_new_file(temporary_path: Path, output_path: Path, *, conflict_error
     except FileExistsError as exc:
         raise ValueError(conflict_error) from exc
     temporary_path.unlink()
+
+
+def _backup_report_payload(report: BackupReport) -> dict[str, object]:
+    payload = asdict(report)
+    payload["integrity"] = {
+        "ok": report.integrity.ok,
+        "problems": list(report.integrity.problems),
+    }
+    return payload
 
 
 def _prompt_redaction_operator(settings: Settings) -> str:
@@ -288,13 +312,34 @@ def main() -> int:
     settings = Settings.from_env()
     database_path = args.database or settings.database_path
     try:
+        if args.command == "backup-create":
+            initialize(database_path, settings)
+            backup_report = create_backup(database_path, args.directory, settings)
+            print(json.dumps(_backup_report_payload(backup_report), indent=2))
+            return 0
+
+        if args.command == "backup-verify":
+            verification_report = verify_backup(args.input)
+            print(json.dumps(_backup_report_payload(verification_report), indent=2))
+            return 0
+
+        if args.command == "backup-restore":
+            restore_report = restore_backup(args.input, args.output)
+            print(json.dumps(_backup_report_payload(restore_report), indent=2))
+            return 0
+
+        if args.command == "backup-prune":
+            retention_days = settings.backup_retention_days if args.retention_days is None else args.retention_days
+            prune_report = prune_backups(args.directory, retention_days=retention_days)
+            print(json.dumps(asdict(prune_report), indent=2))
+            return 0
         if args.command == "init-db":
-            report = initialize(database_path, settings)
+            startup_report = initialize(database_path, settings)
             print(json.dumps({
                 "status": "ok",
-                "database": report.database_path,
-                "applied_migrations": list(report.applied_migrations),
-                "integrity": {"ok": report.integrity.ok, "problems": list(report.integrity.problems)},
+                "database": startup_report.database_path,
+                "applied_migrations": list(startup_report.applied_migrations),
+                "integrity": {"ok": startup_report.integrity.ok, "problems": list(startup_report.integrity.problems)},
             }, indent=2))
             return 0
 

@@ -77,6 +77,37 @@ The current HTTP routes are:
 
 See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
 
+## Backups and recovery
+
+Create a consistent SQLite online backup. MEMORA verifies SQLite integrity, foreign keys and application invariants before publishing the snapshot. The output is a new, private file; existing files are never overwritten.
+
+```bash
+memora backup-create --directory data/backups
+memora backup-verify --input data/backups/memora-backup-<timestamp>-<suffix>.sqlite3
+```
+
+Restore a verified backup to a new database path, then run the normal integrity check before switching the service to it:
+
+```bash
+memora backup-restore --input data/backups/<backup-file>.sqlite3 --output data/restored.sqlite3
+memora --database data/restored.sqlite3 check
+```
+
+Restore never overwrites an existing database. Stop the service before manually replacing its active database path. Backups may contain text that was later redacted; after a restore, replay the corresponding redaction ledger before making restored data available:
+
+```bash
+memora --database data/restored.sqlite3 redaction-replay-ledger --ledger data/redactions.jsonl
+```
+
+Prune only MEMORA-generated backup filenames older than the configured retention period (30 days by default):
+
+```bash
+memora backup-prune --directory data/backups
+memora backup-prune --directory data/backups --retention-days 14
+```
+
+Pruning never removes unrelated files or follows backup symlinks. Schedule backup creation and pruning with the host's scheduler; MEMORA does not start a background scheduler. Keep backups and redaction ledgers in separately protected storage. On POSIX, newly created backup directories and files use owner-only permissions; on Windows, enforce restrictive NTFS ACLs.
+
 ## Redaction operations
 
 The two-step redaction process is:

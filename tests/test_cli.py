@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -438,3 +439,49 @@ def test_atomic_dataset_publication_rejects_destination_created_after_precheck(t
 
     assert output_path.read_text(encoding="utf-8") == "concurrent writer's data"
     assert temporary_path.read_text(encoding="utf-8") == "new reviewed data"
+
+
+def test_cli_verified_backup_restore_and_retention(tmp_path, monkeypatch, capsys):
+    database_path = tmp_path / "cli-backup.sqlite3"
+    backup_directory = tmp_path / "backups"
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora", "--database", str(database_path),
+            "backup-create", "--directory", str(backup_directory),
+        ],
+    )
+    assert main() == 0
+    created = json.loads(capsys.readouterr().out)
+    backup_path = Path(created["path"])
+    assert backup_path.is_file()
+    assert created["integrity"]["ok"] is True
+
+    monkeypatch.setattr(
+        "sys.argv", ["memora", "backup-verify", "--input", str(backup_path)]
+    )
+    assert main() == 0
+    verified = json.loads(capsys.readouterr().out)
+    assert verified["sha256"] == created["sha256"]
+
+    restored_path = tmp_path / "restored.sqlite3"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "backup-restore", "--input", str(backup_path), "--output", str(restored_path)],
+    )
+    assert main() == 0
+    restored = json.loads(capsys.readouterr().out)
+    assert restored["integrity"]["ok"] is True
+    assert restored_path.is_file()
+
+    old_time = backup_path.stat().st_mtime - 60 * 60 * 24 * 40
+    os.utime(backup_path, (old_time, old_time))
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "backup-prune", "--directory", str(backup_directory), "--retention-days", "30"],
+    )
+    assert main() == 0
+    pruned = json.loads(capsys.readouterr().out)
+    assert pruned["removed"] == [backup_path.name]
+    assert not backup_path.exists()
