@@ -27,6 +27,31 @@ def test_split_text_rejects_invalid_chunk_size():
         split_text("text", 0)
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"source_kind": None}, "source_kind"),
+        ({"source_reliability": []}, "source_reliability"),
+        ({"caller_id": None}, "caller_id"),
+        ({"source_external_ref": 7}, "source_external_ref"),
+        ({"source_name": ""}, "source_name"),
+        ({"origin_external_ref": ""}, "origin_external_ref"),
+        ({"idempotency_key": 7}, "idempotency_key"),
+        ({"metadata": []}, "metadata must be a JSON object"),
+        ({"metadata": {1: "not-a-string-key"}}, "metadata must be a JSON object"),
+        ({"max_segment_chars": True}, "max_segment_chars"),
+    ],
+)
+def test_ingest_rejects_malformed_direct_argument_types(database, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        ingest_text(database, Settings(), "Synthetic argument validation test.", **kwargs)
+
+
+def test_split_text_rejects_boolean_chunk_size():
+    with pytest.raises(ValueError, match="positive integer"):
+        split_text("text", max_chars=True)
+
+
 def test_ingest_stores_episode_segments_fts_and_queued_run(database):
     settings = Settings()
     text = "Synthetic memory about Linus. " * 80
