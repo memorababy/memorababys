@@ -70,6 +70,8 @@ class RedactionExecution:
     deleted_counts: dict[str, int]
     updated_counts: dict[str, int]
     completed_at: str
+    scrubbed_at: str | None
+    scrub_pending: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +81,7 @@ class LedgerReplayResult:
     already_present: int
     target_absent: int
     redaction_ids: tuple[str, ...]
+    scrub_pending: tuple[str, ...]
 
 
 def _canonical(value: Any) -> str:
