@@ -152,6 +152,8 @@ def _fts_expression(query: str) -> tuple[str, tuple[str, ...]]:
 def _utc_bound(value: datetime | None, field_name: str) -> str | None:
     if value is None:
         return None
+    if not isinstance(value, datetime):
+        raise ValueError(f"{field_name} must be a datetime")
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{field_name} must include a timezone")
     return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
@@ -540,10 +542,10 @@ def retrieve_text(
     every lookup remains inside the active namespace.
     """
     settings.validate()
-    if not 1 <= limit <= 50:
-        raise ValueError("limit must be between 1 and 50")
-    if not 0 <= max_hops <= 2:
-        raise ValueError("max_hops must be between 0 and 2")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+        raise ValueError("limit must be an integer between 1 and 50")
+    if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 0 <= max_hops <= 2:
+        raise ValueError("max_hops must be an integer between 0 and 2")
     fts_expression, query_tokens = _fts_expression(query)
     after, before = _time_bounds(occurred_after, occurred_before)
     candidate_limit = min(_MAX_DIRECT_CANDIDATES, max(20, limit * 4))

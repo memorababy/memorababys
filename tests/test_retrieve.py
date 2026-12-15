@@ -311,6 +311,12 @@ def test_invalid_query_and_expansion_parameters_are_rejected(database):
         retrieve_text(database, Settings(), " -- !!! ")
     with pytest.raises(ValueError, match="max_hops"):
         retrieve_text(database, Settings(), "Linus", max_hops=3)
+    with pytest.raises(ValueError, match="limit must be an integer"):
+        retrieve_text(database, Settings(), "Linus", limit=True)
+    with pytest.raises(ValueError, match="max_hops must be an integer"):
+        retrieve_text(database, Settings(), "Linus", max_hops=True)
+    with pytest.raises(ValueError, match="occurred_after must be a datetime"):
+        retrieve_text(database, Settings(), "Linus", occurred_after="yesterday")
     with pytest.raises(ValueError, match="occurred_after"):
         retrieve_text(
             database,

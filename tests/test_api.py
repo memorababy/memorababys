@@ -149,6 +149,11 @@ def test_api_retrieve_returns_episode_context(tmp_path):
         )
         assert invalid.status_code == 422
 
+        bool_limit = client.post("/v1/retrieve", json={"query": "Linus", "limit": True})
+        bool_hops = client.post("/v1/retrieve", json={"query": "Linus", "max_hops": True})
+        assert bool_limit.status_code == 422
+        assert bool_hops.status_code == 422
+
 
 def test_api_redaction_is_disabled_without_configured_operator_credentials(tmp_path):
     settings = _settings(database_path=tmp_path / "redaction-disabled.sqlite3", namespace="api-redaction")
