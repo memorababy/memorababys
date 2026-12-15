@@ -67,6 +67,9 @@ class RequestBodyLimitMiddleware:
                 return
             raw_length = content_lengths[0] if content_lengths else None
             if raw_length is not None:
+                if not raw_length.isdigit():
+                    await self._reject(send, 400, "invalid_content_length")
+                    return
                 try:
                     declared_length = int(raw_length)
                 except ValueError:
