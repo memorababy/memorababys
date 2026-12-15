@@ -58,7 +58,14 @@ def build_parser() -> argparse.ArgumentParser:
     backup_prune.add_argument("--directory", type=Path, default=Path("data/backups"))
     backup_prune.add_argument("--retention-days", type=int)
 
-    readiness = subparsers.add_parser(\n        "teacher-data-readiness",\n        help="check signed train/validation/test labels before student-model integration",\n    )\n    readiness.add_argument("--input", type=Path, required=True)\n\n    teacher = subparsers.add_parser("teacher-data-validate", help="validate a synthetic teacher dataset JSONL file")\n    teacher.add_argument("--input", type=Path, required=True)
+    readiness = subparsers.add_parser(
+        "teacher-data-readiness",
+        help="check signed train/validation/test labels before student-model integration",
+    )
+    readiness.add_argument("--input", type=Path, required=True)
+
+    teacher = subparsers.add_parser("teacher-data-validate", help="validate a synthetic teacher dataset JSONL file")
+    teacher.add_argument("--input", type=Path, required=True)
 
     review = subparsers.add_parser("teacher-data-review", help="interactively approve or reject teacher-proposed labels")
     review.add_argument("--input", type=Path, required=True)
@@ -144,7 +151,28 @@ def main() -> int:
         print(__version__)
         return 0
 
-    if args.command == "teacher-data-readiness":\n        try:\n            readiness_report = assess_training_readiness(\n                args.input.read_text(encoding="utf-8"),\n                reviewer_tokens_from_env(),\n            )\n        except (ValueError, OSError) as exc:\n            print(\n                json.dumps({"status": "error", "code": "training_readiness_check_failed", "detail": str(exc)}),\n                file=sys.stderr,\n            )\n            return 2\n        payload = asdict(readiness_report)\n        payload["status"] = "ready" if readiness_report.ready_for_model_integration else "blocked"\n        payload["ready_for_model_integration"] = readiness_report.ready_for_model_integration\n        payload["scope"] = (\n            "minimum technical gate only; not a measure of annotation quality or statistical sufficiency"\n        )\n        print(json.dumps(payload, indent=2))\n        return 0 if readiness_report.ready_for_model_integration else 1\n\n    if args.command == "teacher-data-validate":\n        try:
+    if args.command == "teacher-data-readiness":
+        try:
+            readiness_report = assess_training_readiness(
+                args.input.read_text(encoding="utf-8"),
+                reviewer_tokens_from_env(),
+            )
+        except (ValueError, OSError) as exc:
+            print(
+                json.dumps({"status": "error", "code": "training_readiness_check_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+        payload = asdict(readiness_report)
+        payload["status"] = "ready" if readiness_report.ready_for_model_integration else "blocked"
+        payload["ready_for_model_integration"] = readiness_report.ready_for_model_integration
+        payload["scope"] = (
+            "minimum technical gate only; not a measure of annotation quality or statistical sufficiency"
+        )
+        print(json.dumps(payload, indent=2))
+        return 0 if readiness_report.ready_for_model_integration else 1
+
+    if args.command == "teacher-data-validate":\n        try:
             dataset_report = validate_teacher_dataset_jsonl(
                 args.input.read_text(encoding="utf-8"),
                 reviewer_tokens_from_env(),
