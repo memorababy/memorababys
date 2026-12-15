@@ -1148,4 +1148,11 @@ def replay_redaction_ledger(
             connection.rollback()
         raise
 
-    return LedgerReplayResult(len(records), replayed, already_present, target_absent, tuple(replay_ids))
+    scrub_pending = tuple(
+        redaction_id
+        for redaction_id in replay_ids
+        if finalize_redaction_scrub(connection, settings, redaction_id, clock=clock) is None
+    )
+    return LedgerReplayResult(
+        len(records), replayed, already_present, target_absent, tuple(replay_ids), scrub_pending
+    )
