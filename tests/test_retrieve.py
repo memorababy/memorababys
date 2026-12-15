@@ -274,7 +274,7 @@ def test_per_claim_link_expansion_reports_truncation(database):
             (f"claim-link-truncation-{index}", primary_claim, claim_ids[f'"fact-{index}"']),
         )
 
-    result = retrieve_text(database, Settings(), "archive", max_hops=1, limit=50)
+    result = retrieve_text(database, Settings(), "fact-0", max_hops=1, limit=50)
 
     assert result.expansion_truncated is True
     assert any(claim.claim_id == primary_claim for claim in result.claims)
