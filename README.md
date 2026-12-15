@@ -50,6 +50,14 @@ export MEMORA_API_ACCESS_TOKENS='{"my-ai-client":"replace-with-a-long-random-api
 uvicorn memora.api.app:app --reload
 ```
 
+That command is for local development only. For a local production service, run one worker without auto-reload and bind to loopback behind a TLS-terminating reverse proxy:
+
+```bash
+uvicorn memora.api.app:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Keep one worker per database file: the admission semaphores and memory limits are process-local, so multiple workers multiply the configured concurrency and memory envelope. The reverse proxy or service manager must enforce TLS, request/read timeouts, connection limits and rate limits. Do not expose the development server directly to an untrusted network.
+
 Every memory/data endpoint requires this token in the `X-Memora-API-Key` header. The configured client ID is recorded as the trusted ingest caller; clients cannot spoof it in request JSON. With no API token configured, data routes fail closed with HTTP 503; missing or invalid tokens return HTTP 401. The public `/health` route exposes only database integrity status. API client tokens are separate from redaction operator credentials and are never stored in SQLite or the repository.
 
 All configured API clients in one process have identical full read/write access to that process's configured namespace. Client IDs are provenance labels only; they are not permission scopes or tenant-isolation boundaries. Do not issue these tokens to untrusted clients. Use a separate process and database file for each security boundary; a database backup contains every namespace stored in that file.
