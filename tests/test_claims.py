@@ -62,6 +62,11 @@ def _episode(database, text: str = 'Linus said: "I eat cakes."', namespace: str 
             "start_char": 0, "end_char": 4, "quote": "text", "mode": "stated",
             "extraction_confidence": True, "attributions": [{"entity_ref": "speaker", "act": "said"}],
         }),
+        (EvidenceInput, {
+            "start_char": 0, "end_char": 4, "quote": "text", "mode": "stated",
+            "extraction_confidence": 0.9, "hedged": 1,
+            "attributions": [{"entity_ref": "speaker", "act": "said"}],
+        }),
     ],
 )
 def test_claim_span_and_confidence_fields_reject_booleans(model, payload):
