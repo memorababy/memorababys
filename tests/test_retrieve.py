@@ -126,6 +126,94 @@ def test_lexical_retrieval_returns_exact_original_segment(database):
     assert "segments_fts" in episode.rank_sources
 
 
+def test_direct_episode_candidate_cap_reports_truncation(database):
+    for index in range(21):
+        _add_episode(database, f"Target memory number {index}.")
+
+    result = retrieve_text(database, Settings(), "target", limit=1, max_hops=0)
+
+    assert len(result.episodes) == 20
+    assert result.expansion_truncated is True
+
+
+def test_direct_claim_candidate_cap_reports_truncation(database):
+    text = "A synthetic note describes one subject."
+    episode_id = _add_episode(database, text)
+    payload = {
+        "extractor_name": "direct-claim-cap-fixture",
+        "extractor_version": "1",
+        "entities": [{"ref": "subject", "entity_type": "person", "name": "Subject"}],
+        "claims": [
+            {
+                "subject_ref": "subject",
+                "predicate_id": "has_attribute",
+                "object_value": f"target-fact-{index}",
+                "evidence": [{
+                    "start_char": 0,
+                    "end_char": len(text),
+                    "quote": text,
+                    "mode": "stated",
+                    "extraction_confidence": 0.9,
+                    "attributions": [{"entity_ref": "subject", "act": "said"}],
+                }],
+            }
+            for index in range(21)
+        ],
+    }
+    store_extraction(database, Settings(), episode_id, payload)
+
+    result = retrieve_text(database, Settings(), "target", limit=1, max_hops=0)
+
+    assert len(result.claims) == 1
+    assert result.expansion_truncated is True
+
+
+def test_direct_entity_name_candidate_cap_reports_truncation(database):
+    text = "An unrelated synthetic note."
+    episode_id = _add_episode(database, text)
+    entities = [
+        {"ref": f"target-{index}", "entity_type": "organisation", "name": f"Target Entity {index}"}
+        for index in range(21)
+    ]
+    store_extraction(database, Settings(), episode_id, {
+        "extractor_name": "direct-entity-cap-fixture",
+        "extractor_version": "1",
+        "entities": entities,
+        "claims": [],
+    })
+
+    result = retrieve_text(database, Settings(), "target", limit=1, max_hops=0)
+
+    assert len(result.entities) == 1
+    assert result.expansion_truncated is True
+
+
+def test_episode_mention_seed_cap_reports_truncation(database):
+    names = [f"Entity{index}" for index in range(101)]
+    text = "marker " + " ".join(names)
+    episode_id = _add_episode(database, text)
+    entities = []
+    for name in names:
+        start = text.index(name)
+        entities.append({
+            "ref": name.lower(),
+            "entity_type": "organisation",
+            "name": name,
+            "mentions": [{"start_char": start, "end_char": start + len(name)}],
+        })
+    store_extraction(database, Settings(), episode_id, {
+        "extractor_name": "mention-seed-cap-fixture",
+        "extractor_version": "1",
+        "entities": entities,
+        "claims": [],
+    })
+
+    result = retrieve_text(database, Settings(), "marker", limit=1, max_hops=0)
+
+    assert len(result.episodes) == 1
+    assert result.expansion_truncated is True
+
+
 def test_long_matching_episodes_do_not_consume_segment_candidate_budget(database):
     text = "needle " * 14_285
     episode_ids = {
