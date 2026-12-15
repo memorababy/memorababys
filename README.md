@@ -123,6 +123,8 @@ memora backup-prune --directory data/backups --retention-days 14
 
 Pruning never removes unrelated files or follows backup symlinks. Schedule backup creation and pruning with the host's scheduler; MEMORA does not start a background scheduler. Keep backups and redaction ledgers in separately protected storage. On POSIX, newly created backup directories and files use owner-only permissions; on Windows, enforce restrictive NTFS ACLs.
 
+Backup pruning also requires the backup directory to be private (POSIX mode 0700 or stricter). Pruning unlinks expired files; it is not a secure-erasure guarantee for SSDs, snapshots, or filesystem journals. Keep backup storage encrypted and apply retention controls to every off-host copy.
+
 ## Redaction operations
 
 The two-step redaction process is:
