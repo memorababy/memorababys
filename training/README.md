@@ -103,3 +103,14 @@ memora teacher-data-evaluate --dataset training/seed/reviewed.jsonl --prediction
 The report includes micro-precision/recall/F1 for entity mentions, claim cores and exact evidence spans, plus accuracy for polarity, temporal values, assertion mode, hedging and attribution chains. Entity references in claim scoring are aligned by their first mention anchor, while all mention spans are scored independently. Missing predictions count as abstentions. Use validation results for model selection; reserve the test split for final reporting and do not tune on it.
 
 The current corpus contains no signed accepted labels, so evaluation is intentionally unavailable until a reviewer has curated examples in the requested split. See [decision 0011](../docs/decisions/0011-leakage-safe-student-evaluation.md) for the metric and split contract.
+
+
+## Model-integration readiness gate
+
+Before connecting a student model, run the signed-data preflight:
+
+```bash
+memora teacher-data-readiness --input training/seed/reviewed.jsonl
+```
+
+The command verifies the complete dataset and all review signatures using `MEMORA_DATASET_REVIEWER_TOKENS`, then reports accepted counts independently for train, validation and test. It exits successfully only when each split contains at least one signed accepted example. A blocked result lists the exact missing split(s). This is a minimum technical gate, **not** evidence that the dataset is large, balanced, representative or high quality. Human reviewers remain responsible for every accepted label. The student training implementation and model selection remain intentionally outside the current foundation; once this gate passes, connect the selected teacher/student model and establish training hyperparameters and deployment evaluation.
