@@ -76,7 +76,7 @@ class TeacherDatasetRecord(DatasetInput):
     def validate_record(self) -> TeacherDatasetRecord:
         if not self.source_text.strip():
             raise ValueError("source_text_must_not_be_blank")
-        if "\\x00" in self.source_text:
+        if "\x00" in self.source_text:
             raise ValueError("source_text_must_not_contain_nul")
         actual_hash = hashlib.sha256(self.source_text.encode("utf-8")).hexdigest()
         if actual_hash != self.source_sha256:
