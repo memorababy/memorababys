@@ -771,6 +771,14 @@ def execute_redaction(
     )
 
 
+def _wal_checkpoint_truncated(connection: sqlite3.Connection) -> bool:
+    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint is None:
+        return False
+    busy, log_frames, checkpointed_frames = (int(value) for value in checkpoint)
+    return busy == 0 and (log_frames < 0 or checkpointed_frames >= log_frames)
+
+
 def finalize_redaction_scrub(
     connection: sqlite3.Connection,
     settings: Settings,
@@ -792,8 +800,7 @@ def finalize_redaction_scrub(
     ).fetchone()
     if row is None or str(row["status"]) != "completed":
         raise RedactionError("only a completed redaction can be scrub-finalized")
-    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-    if checkpoint is None or int(checkpoint[0]) != 0:
+    if not _wal_checkpoint_truncated(connection):
         return None
     if row["scrubbed_at"] is not None:
         return str(row["scrubbed_at"])
@@ -870,8 +877,7 @@ def export_redaction_ledger(
     """Export completed redactions as a hash-chained JSONL ledger with no source text."""
     if connection.in_transaction:
         raise RedactionError("redaction ledger export requires no open transaction")
-    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-    if checkpoint is None or int(checkpoint[0]) != 0:
+    if not _wal_checkpoint_truncated(connection):
         raise RedactionError("redaction WAL scrub is pending; close active readers and retry")
     rows = connection.execute(
         """SELECT id, namespace, target_kind, target_id, target_ids_json, reason_code,
