@@ -9,7 +9,7 @@ MEMORA is a standalone memory component for other AI systems. The intended exter
 - `INGEST`: preserve an incoming item and, when an extractor is available, store the claims it supplies with evidence and provenance.
 - `RETRIEVE`: return relevant episodes and connected claims with source context, attribution, time and uncertainty.
 
-The long-term goal is independent extraction from arbitrary text. The first release is deliberately only the storage and retrieval foundation; it does not pretend to understand text by itself.
+The long-term goal is independent extraction from arbitrary text. The current release provides the storage, retrieval, validation and provider-integration foundation. It does not bundle or train a student model, and it does not pretend that structured proposals are model-independent facts.
 
 ## Core memory records
 
@@ -33,18 +33,32 @@ The long-term goal is independent extraction from arbitrary text. The first rele
 6. Extraction confidence, evidence strength and uncertainty remain separate signals.
 7. Unknown time remains unknown. It is not silently filled from nearby claims.
 8. Unexpected ingest failures roll back the entire request. A malformed individual claim may be rejected while the original episode and other valid claims are committed.
-9. Real data is refused until redaction is implemented, tested and explicitly approved.
+9. Real data remains refused until the privacy/operations gate is explicitly approved. Redaction and backup-ledger replay are implemented, but the runtime remains synthetic-only.
 10. Logs and error messages contain codes and IDs, not submitted text, names or quotes.
 
 ## Storage and search
 
 - Python 3.11+ and SQLite 3.37+ with FTS5.
 - One database file with namespace isolation.
-- Standard-library `sqlite3` and numbered SQL migrations.
+- Standard-library `sqlite3`, WAL mode, private database/sidecar paths, and numbered SQL migrations whose applied SQL is SHA-256 checked for drift.
 - SQLite full-text search over segments, claim renderings and entity aliases. Search channels are fused with deterministic Reciprocal Rank Fusion; graph expansion follows only explicit `same_as`, `derived_from` and `supersedes` links, with a hard depth/candidate limit.
 - The lexical retriever is not semantic search. Neural embeddings and extraction adapters remain replaceable and deferred.
 - Embeddings and neural adapters are deferred until benchmarks demonstrate a need.
 - SQLite is embedded in the MEMORA process; there is no separate database service.
+- The HTTP API rejects bodies larger than 5 MiB, counts streamed bodies, and bounds concurrent request buffering. Provider inference uses separate bounded capacity and does not hold a database connection while a provider waits or runs.
+
+## Implementation status
+
+The foundation milestones below are implemented in `main` and covered by the Python 3.11–3.14 CI matrix plus the synthetic pipeline benchmark:
+
+- Storage, migrations, startup checks, text ingestion, idempotency and provenance.
+- Structured claim/evidence validation, exact offsets, attribution, temporal precision and interval ordering.
+- Lexical retrieval, bounded explicit graph expansion, evidence return and occurrence-time filters.
+- Two-person redaction planning/approval, SQLite secure deletion, WAL truncation finalization, and hash-chained ledger replay for backups.
+- Verified no-clobber backups/restores, retention pruning, strict API authentication, request-size/concurrency limits, and provider-neutral extraction adapters.
+- Signed teacher review, accepted-only train/validation/test export, leakage checks and student-evaluation metrics.
+
+Training remains deliberately unstarted: the seed corpus has 50 synthetic proposals (30 train, 10 validation, 10 test), all pending human review; there are zero accepted labels, no selected embedding model, and no student weights. The next model-stage gate is human review of the proposed corpus. No training command should run before that review and signed acceptance.
 
 ## Decisions added after Revision 3
 
@@ -65,12 +79,12 @@ The `sources` table can contain sensitive names, external references and metadat
 
 ## Milestones
 
-1. **Foundation:** skeleton, config, IDs, clock, guarded migrations, startup/integrity checks and an initial RAM baseline.
-2. **Store text:** episode ingestion, segmentation, idempotency, queued extraction runs and initial API routes.
-3. **Claims on ingest:** caller-supplied claims, attribution, conservative identity, origins and evidence. The initial implementation validates structured outputs supplied by a client; it does not infer them from text.
-4. **Retrieve:** lexical indexed search, entity-name lookup, bounded explicit-link expansion, rank fusion, evidence return and occurrence-time filters.
-5. **Redaction:** two-phase plan/approval, dependency-aware scrubbing, integrity verification and external hash-chained backup-ledger replay. Real data remains blocked until a separate privacy/operations review.
-6. **Measure and harden:** bounded API concurrency, metadata/memory limits, synthetic load benchmarks, regression checks and release documentation.
-7. **External extractor adapter:** provider-neutral model contract, exact-span validation, per-instance cooldown pool and configurable provider injection. Neural model selection/training remains separate.
+1. **Foundation — complete:** configuration, IDs, clock, guarded/checksummed migrations, startup/integrity checks and measured RAM baseline.
+2. **Store text — complete:** episode ingestion, segmentation, idempotency, queued extraction runs and authenticated API routes.
+3. **Claims on ingest — complete:** caller-supplied claims, attribution, conservative identity, origins and exact evidence. Structured proposals are validated; no bundled model infers them.
+4. **Retrieve — complete:** lexical indexed search, entity-name lookup, bounded explicit-link expansion, deterministic rank fusion, evidence return and occurrence-time filters.
+5. **Redaction — implemented:** two-phase plan/approval, dependency-aware scrubbing, secure-delete/WAL finalization, integrity verification and external hash-chained backup-ledger replay. Real data remains blocked pending explicit approval.
+6. **Measure and harden — implemented:** bounded API concurrency and request bodies, metadata/memory limits, synthetic load benchmarks, regression checks, backups, recovery and release documentation.
+7. **External extractor adapter — implemented:** provider-neutral contract, strict JSON validation, exact-span validation, per-instance cooldown pool and configurable provider injection. Neural model selection, student architecture and training remain deferred.
 
 Only synthetic invented data may be used until the real-data gate is signed off.
