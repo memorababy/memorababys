@@ -314,32 +314,32 @@ def main() -> int:
     try:
         if args.command == "backup-create":
             initialize(database_path, settings)
-            report = create_backup(database_path, args.directory, settings)
-            print(json.dumps(_backup_report_payload(report), indent=2))
+            backup_report = create_backup(database_path, args.directory, settings)
+            print(json.dumps(_backup_report_payload(backup_report), indent=2))
             return 0
 
         if args.command == "backup-verify":
-            report = verify_backup(args.input)
-            print(json.dumps(_backup_report_payload(report), indent=2))
+            verification_report = verify_backup(args.input)
+            print(json.dumps(_backup_report_payload(verification_report), indent=2))
             return 0
 
         if args.command == "backup-restore":
-            report = restore_backup(args.input, args.output)
-            print(json.dumps(_backup_report_payload(report), indent=2))
+            restore_report = restore_backup(args.input, args.output)
+            print(json.dumps(_backup_report_payload(restore_report), indent=2))
             return 0
 
         if args.command == "backup-prune":
             retention_days = settings.backup_retention_days if args.retention_days is None else args.retention_days
-            report = prune_backups(args.directory, retention_days=retention_days)
-            print(json.dumps(asdict(report), indent=2))
+            prune_report = prune_backups(args.directory, retention_days=retention_days)
+            print(json.dumps(asdict(prune_report), indent=2))
             return 0
         if args.command == "init-db":
-            report = initialize(database_path, settings)
+            startup_report = initialize(database_path, settings)
             print(json.dumps({
                 "status": "ok",
-                "database": report.database_path,
-                "applied_migrations": list(report.applied_migrations),
-                "integrity": {"ok": report.integrity.ok, "problems": list(report.integrity.problems)},
+                "database": startup_report.database_path,
+                "applied_migrations": list(startup_report.applied_migrations),
+                "integrity": {"ok": startup_report.integrity.ok, "problems": list(startup_report.integrity.problems)},
             }, indent=2))
             return 0
 
