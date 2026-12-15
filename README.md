@@ -89,6 +89,8 @@ The ASGI layer caps request bodies at 5 MiB before authentication and JSON valid
 
 See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
 
+Retrieval is lexical (SQLite FTS5) plus bounded expansion over explicit identity and claim links; it does not perform semantic embedding search. The retrieval response's `expansion_truncated` flag is true when a direct candidate seed or graph-expansion limit omitted additional candidates. Treat a true value as an incomplete search, not as a confidence score.
+
 Provider adapters implement the provider-neutral `ExtractionProvider` protocol. `ProviderPool` rotates across up to 32 uniquely identified instances and enforces a per-instance cooldown (60 seconds by default). The HTTP extraction route opens short-lived database connections before and after inference, so provider network latency and cooldown waits do not occupy database concurrency slots. Adapter implementations must still enforce their own network timeouts and protect provider credentials; no provider SDK or secret is bundled.
 
 A redaction is reported as logically completed immediately after its database transaction commits. It is marked physically scrubbed only after a successful `PRAGMA wal_checkpoint(TRUNCATE)`. If an active reader prevents truncation, the result includes `scrub_pending: true`; close long-running readers and retry:
