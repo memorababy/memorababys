@@ -132,7 +132,7 @@ def test_direct_episode_candidate_cap_reports_truncation(database):
 
     result = retrieve_text(database, Settings(), "target", limit=1, max_hops=0)
 
-    assert len(result.episodes) == 20
+    assert len(result.episodes) == 1
     assert result.expansion_truncated is True
 
 
