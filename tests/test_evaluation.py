@@ -102,7 +102,7 @@ def _jsonl(*records: dict) -> str:
     return "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n"
 
 
-@pytest.mark.parametrize("separator", ["\\u2028", "\\u2029", "\\u0085"])
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
 def test_evaluator_preserves_unicode_line_separators_in_gold_and_predictions(separator):
     token = "evaluation-secret-" + "e" * 40
     source = f'Ada said, "I like pears."{separator}A second sentence.'
@@ -127,7 +127,7 @@ def test_evaluator_accepts_crlf_jsonl_records():
     gold = _accepted_test_record(token)
     prediction = _prediction()
     report = evaluate_teacher_predictions(
-        _jsonl(gold).replace("\\n", "\\r\\n"),
+        _jsonl(gold).replace("\n", "\r\n"),
         _jsonl(prediction).replace("\\n", "\\r\\n"),
         split="test",
         reviewer_tokens={"reviewer-one": token},
