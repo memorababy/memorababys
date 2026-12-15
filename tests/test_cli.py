@@ -497,7 +497,7 @@ def test_cli_finalizes_a_pending_redaction(tmp_path, monkeypatch, capsys):
     secret = "x" * 48
     settings = Settings(
         database_path=database_path,
-        redaction_operator_tokens=(("operator", secret),),
+        redaction_operator_tokens=(("operator", secret), ("other", "y" * 48)),
     )
     initialize(database_path, settings)
     connection = connect(database_path, settings)
@@ -513,7 +513,10 @@ def test_cli_finalizes_a_pending_redaction(tmp_path, monkeypatch, capsys):
     connection.commit()
     connection.close()
 
-    monkeypatch.setenv("MEMORA_REDACTION_OPERATOR_TOKENS", json.dumps({"operator": secret}))
+    monkeypatch.setenv(
+        "MEMORA_REDACTION_OPERATOR_TOKENS",
+        json.dumps({"operator": secret, "other": "y" * 48}),
+    )
     monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: secret)
     monkeypatch.setattr(
         "sys.argv",
