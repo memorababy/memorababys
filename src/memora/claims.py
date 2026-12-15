@@ -5,6 +5,7 @@ MEMORA validates references and exact evidence spans; it does not infer them.
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import re
@@ -12,7 +13,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -203,6 +204,43 @@ def _validate_time_value(value: str | None) -> None:
         raise ValueError("validity datetimes must include a timezone")
 
 
+def _validity_interval(
+    value: str | None,
+    precision: str | None,
+) -> tuple[datetime, datetime] | None:
+    """Return conservative UTC bounds for exact temporal precision values."""
+    _validate_time_value(value)
+    if value is None or precision in {"approximate", "unknown"}:
+        return None
+
+    inferred_precision: str
+    if re.fullmatch(r"\d{4}", value):
+        year = int(value)
+        start = datetime(year, 1, 1, tzinfo=UTC)
+        end = datetime(year, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
+        inferred_precision = "year"
+    elif re.fullmatch(r"\d{4}-\d{2}", value):
+        year, month = (int(part) for part in value.split("-"))
+        last_day = calendar.monthrange(year, month)[1]
+        start = datetime(year, month, 1, tzinfo=UTC)
+        end = datetime(year, month, last_day, 23, 59, 59, 999999, tzinfo=UTC)
+        inferred_precision = "month"
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        date_value = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+        start = date_value
+        end = date_value.replace(hour=23, minute=59, second=59, microsecond=999999)
+        inferred_precision = "day"
+    else:
+        instant = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+        start = instant
+        end = instant
+        inferred_precision = "instant"
+
+    if precision is not None and precision != inferred_precision:
+        raise ValueError("validity precision does not match its ISO-8601 value")
+    return start, end
+
+
 def _as_payload(value: ExtractionPayload | Mapping[str, Any]) -> ExtractionPayload:
     return value if isinstance(value, ExtractionPayload) else ExtractionPayload.model_validate(value)
 
@@ -373,8 +411,14 @@ def _store_one_claim(
         )
 
     try:
-        _validate_time_value(claim.valid_from)
-        _validate_time_value(claim.valid_to)
+        valid_from_bounds = _validity_interval(claim.valid_from, claim.valid_from_precision)
+        valid_to_bounds = _validity_interval(claim.valid_to, claim.valid_to_precision)
+        if (
+            valid_from_bounds is not None
+            and valid_to_bounds is not None
+            and valid_from_bounds[0] > valid_to_bounds[1]
+        ):
+            raise ValueError("valid_from is later than valid_to")
     except ValueError as exc:
         raise ClaimRejected("invalid_validity_time") from exc
 
