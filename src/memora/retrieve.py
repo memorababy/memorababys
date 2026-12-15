@@ -551,36 +551,61 @@ def retrieve_text(
     candidate_limit = min(_MAX_DIRECT_CANDIDATES, max(20, limit * 4))
     episode_time_clause, episode_time_params = _episode_time_clause(after, before)
 
-    # Channel 1: original episode segments.
-    segment_rows = connection.execute(
-        f"""SELECT f.segment_id, s.episode_id, s.idx, s.start_char, s.end_char, s.text
+    # Channel 1: rank distinct episodes, not raw segment rows. A long episode
+    # can match many segments and must not consume the candidate budget.
+    ranked_episode_rows = connection.execute(
+        f"""SELECT s.episode_id, MIN(bm25(segments_fts)) AS rank_score
             FROM segments_fts f
             JOIN segments s ON s.id = f.segment_id
             JOIN episodes ep ON ep.id = s.episode_id
             WHERE segments_fts MATCH ? AND f.namespace = ? AND ep.namespace = ?
               AND ep.content IS NOT NULL AND ep.redaction_id IS NULL
               {episode_time_clause}
-            ORDER BY bm25(segments_fts), s.episode_id, s.idx
+            GROUP BY s.episode_id
+            ORDER BY rank_score, s.episode_id
             LIMIT ?""",
-        (fts_expression, settings.namespace, settings.namespace, *episode_time_params, candidate_limit * 5),
+        (fts_expression, settings.namespace, settings.namespace, *episode_time_params, candidate_limit),
     ).fetchall()
 
     episode_scores: dict[str, float] = {}
     episode_channels: dict[str, dict[str, float]] = {}
     episode_hops: dict[str, int] = {}
     episode_segments: dict[str, list[SegmentMatch]] = {}
-    next_episode_rank = 0
-    for row in segment_rows:
-        episode_id = str(row["episode_id"])
-        if episode_id not in episode_scores and len(episode_scores) >= candidate_limit:
-            continue
-        if episode_id not in episode_scores:
-            next_episode_rank += 1
-            episode_scores[episode_id] = _rrf(next_episode_rank)
-            episode_channels[episode_id] = {"segments_fts": episode_scores[episode_id]}
-            episode_hops[episode_id] = 0
-            episode_segments[episode_id] = []
-        if len(episode_segments[episode_id]) < _MAX_SEGMENTS_PER_EPISODE:
+    ranked_episode_ids = tuple(str(row["episode_id"]) for row in ranked_episode_rows)
+    for rank, episode_id in enumerate(ranked_episode_ids, start=1):
+        score = _rrf(rank)
+        episode_scores[episode_id] = score
+        episode_channels[episode_id] = {"segments_fts": score}
+        episode_hops[episode_id] = 0
+        episode_segments[episode_id] = []
+
+    if ranked_episode_ids:
+        placeholders, ids = _placeholders(ranked_episode_ids)
+        segment_rows = connection.execute(
+            f"""SELECT segment_id, episode_id, idx, start_char, end_char, text
+                FROM (
+                    SELECT f.segment_id, s.episode_id, s.idx, s.start_char, s.end_char, s.text,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY s.episode_id
+                               ORDER BY bm25(segments_fts), s.idx
+                           ) AS segment_rank
+                    FROM segments_fts f
+                    JOIN segments s ON s.id = f.segment_id
+                    JOIN episodes ep ON ep.id = s.episode_id
+                    WHERE segments_fts MATCH ? AND f.namespace = ? AND ep.namespace = ?
+                      AND s.episode_id IN ({placeholders})
+                      AND ep.content IS NOT NULL AND ep.redaction_id IS NULL
+                      {episode_time_clause}
+                )
+                WHERE segment_rank <= ?
+                ORDER BY episode_id, segment_rank""",
+            (
+                fts_expression, settings.namespace, settings.namespace, *ids,
+                *episode_time_params, _MAX_SEGMENTS_PER_EPISODE,
+            ),
+        ).fetchall()
+        for row in segment_rows:
+            episode_id = str(row["episode_id"])
             episode_segments[episode_id].append(
                 SegmentMatch(
                     index=int(row["idx"]),
