@@ -26,7 +26,10 @@ _MAX_DATASET_LINE_BYTES = 5 * 1024 * 1024
 
 def _jsonl_lines(content: str) -> list[str]:
     """Split physical LF/CRLF JSONL records without treating Unicode separators as delimiters."""
-    return [line[:-1] if line.endswith("\r") else line for line in content.split("\n")]
+    lines = content.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
