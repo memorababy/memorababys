@@ -528,3 +528,69 @@ def test_cli_finalizes_a_pending_redaction(tmp_path, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["scrub_pending"] is False
     assert result["scrubbed_at"] is not None
+
+
+
+def test_cli_teacher_data_readiness_reports_blocked_dataset(tmp_path, monkeypatch, capsys):
+    from memora.training_readiness import TrainingReadiness
+
+    dataset = tmp_path / "reviewed.jsonl"
+    dataset.write_text("{}\\n", encoding="utf-8")
+    monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", "{}")
+    monkeypatch.setattr(
+        "memora.cli.assess_training_readiness",
+        lambda content, tokens: TrainingReadiness(
+            records=50,
+            accepted_train=0,
+            accepted_validation=0,
+            accepted_test=0,
+            proposed=50,
+            rejected=0,
+            blockers=(
+                "no_signed_accepted_train_examples",
+                "no_signed_accepted_validation_examples",
+                "no_signed_accepted_test_examples",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "teacher-data-readiness", "--input", str(dataset)],
+    )
+
+    assert main() == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "blocked"
+    assert report["ready_for_model_integration"] is False
+    assert report["proposed"] == 50
+    assert len(report["blockers"]) == 3
+
+
+def test_cli_teacher_data_readiness_reports_ready_dataset(tmp_path, monkeypatch, capsys):
+    from memora.training_readiness import TrainingReadiness
+
+    dataset = tmp_path / "reviewed.jsonl"
+    dataset.write_text("{}\\n", encoding="utf-8")
+    monkeypatch.setenv("MEMORA_DATASET_REVIEWER_TOKENS", "{}")
+    monkeypatch.setattr(
+        "memora.cli.assess_training_readiness",
+        lambda content, tokens: TrainingReadiness(
+            records=3,
+            accepted_train=1,
+            accepted_validation=1,
+            accepted_test=1,
+            proposed=0,
+            rejected=0,
+            blockers=(),
+        ),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "teacher-data-readiness", "--input", str(dataset)],
+    )
+
+    assert main() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "ready"
+    assert report["ready_for_model_integration"] is True
+    assert report["blockers"] == []
