@@ -30,6 +30,7 @@ from memora.teacher_dataset import (
     reviewer_id_for_token,
     reviewer_tokens_from_env,
     sign_teacher_dataset_record,
+    split_jsonl_lines,
     validate_teacher_dataset_jsonl,
 )
 
@@ -190,7 +191,7 @@ def main() -> int:
             print(json.dumps({
                 "status": "ok",
                 "split": args.split,
-                "records": len(output_content.splitlines()),
+                "records": sum(bool(line.strip()) for line in split_jsonl_lines(output_content)),
                 "output": str(args.output),
             }, indent=2))
             return 0
@@ -240,7 +241,7 @@ def main() -> int:
 
             original = args.input.read_text(encoding="utf-8")
             validate_teacher_dataset_jsonl(original, tokens)
-            records = [json.loads(line) for line in original.splitlines() if line.strip()]
+            records = [json.loads(line) for line in split_jsonl_lines(original) if line.strip()]
             reviewed = 0
             presented = 0
 
