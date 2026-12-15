@@ -157,6 +157,38 @@ def test_bounded_graph_expansion_finds_related_claim_and_preserves_evidence(data
     assert check_database(database).ok
 
 
+def test_per_entity_claim_expansion_reports_truncation(database):
+    text = "Hub has many synthetic facts."
+    episode_id = _add_episode(database, text)
+    payload = {
+        "extractor_name": "retrieval-truncation-fixture",
+        "extractor_version": "1",
+        "entities": [{"ref": "hub", "entity_type": "organisation", "name": "Hub"}],
+        "claims": [
+            {
+                "subject_ref": "hub",
+                "predicate_id": "has_attribute",
+                "object_value": f"fact-{index}",
+                "evidence": [{
+                    "start_char": 0,
+                    "end_char": len(text),
+                    "quote": text,
+                    "mode": "stated",
+                    "extraction_confidence": 0.9,
+                    "attributions": [{"entity_ref": "hub", "act": "said"}],
+                }],
+            }
+            for index in range(41)
+        ],
+    }
+    store_extraction(database, Settings(), episode_id, payload)
+
+    result = retrieve_text(database, Settings(), "Hub", max_hops=1, limit=50)
+
+    assert result.expansion_truncated is True
+    assert len(result.claims) == 40
+
+
 def test_time_filter_excludes_unknown_and_out_of_window_evidence(database):
     _, second_episode, _, located_in_id = _store_work_graph(database)
     unknown_episode = _add_episode(database, "A Linus note with unknown date.")
