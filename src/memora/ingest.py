@@ -104,7 +104,7 @@ def _canonical_json(value: Mapping[str, Any]) -> str:
             allow_nan=False,
         )
         encoded_bytes = encoded.encode("utf-8")
-    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+    except (TypeError, ValueError):
         raise ValueError("metadata must contain valid UTF-8 JSON-compatible values") from None
     if len(encoded_bytes) > 64 * 1024:
         raise ValueError("metadata exceeds the 64 KiB limit")
