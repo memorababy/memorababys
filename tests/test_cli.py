@@ -501,8 +501,8 @@ def test_cli_finalizes_a_pending_redaction(tmp_path, monkeypatch, capsys):
     )
     initialize(database_path, settings)
     connection = connect(database_path, settings)
-    connection.execute("BEGIN")
     episode_id = ingest_text(connection, settings, "Synthetic pending scrub fixture.").episode_id
+    connection.execute("BEGIN")
     plan = plan_redaction(
         connection, settings, "episode", episode_id, "subject_request", "requester"
     )
