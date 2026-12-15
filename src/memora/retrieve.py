@@ -554,7 +554,7 @@ def retrieve_text(
     # Channel 1: rank distinct episodes, not raw segment rows. A long episode
     # can match many segments and must not consume the candidate budget.
     ranked_episode_rows = connection.execute(
-        f"""SELECT s.episode_id, MIN(bm25(segments_fts)) AS rank_score
+        f"""SELECT s.episode_id, MIN(f.rank) AS rank_score
             FROM segments_fts f
             JOIN segments s ON s.id = f.segment_id
             JOIN episodes ep ON ep.id = s.episode_id
@@ -587,7 +587,7 @@ def retrieve_text(
                     SELECT f.segment_id, s.episode_id, s.idx, s.start_char, s.end_char, s.text,
                            ROW_NUMBER() OVER (
                                PARTITION BY s.episode_id
-                               ORDER BY bm25(segments_fts), s.idx
+                               ORDER BY f.rank, s.idx
                            ) AS segment_rank
                     FROM segments_fts f
                     JOIN segments s ON s.id = f.segment_id
