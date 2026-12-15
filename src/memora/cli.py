@@ -350,7 +350,8 @@ def main() -> int:
             return 0
 
         if args.command in {
-            "redaction-plan", "redaction-execute", "redaction-export-ledger", "redaction-replay-ledger"
+            "redaction-plan", "redaction-execute", "redaction-finalize-scrub",
+            "redaction-export-ledger", "redaction-replay-ledger"
         }:
             initialize(database_path, settings)
             with connect(database_path, settings) as connection:
