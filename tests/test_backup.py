@@ -122,3 +122,24 @@ def test_backup_pruning_validates_retention_and_directory(tmp_path):
     not_directory.write_text("not a directory", encoding="utf-8")
     with pytest.raises(BackupError, match="not_a_directory"):
         prune_backups(not_directory, retention_days=30)
+
+
+def test_backup_pruning_rejects_world_accessible_directory(tmp_path):
+    if os.name == "nt":
+        pytest.skip("POSIX permission bits are not enforced by Windows chmod")
+    directory = tmp_path / "open-backups"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+
+    with pytest.raises(BackupError, match="permissions_are_too_open"):
+        prune_backups(directory, retention_days=30)
+
+
+def test_backup_pruning_rejects_naive_clock_and_boolean_retention(tmp_path):
+    directory = tmp_path / "private-backups"
+    directory.mkdir(mode=0o700)
+
+    with pytest.raises(BackupError, match="timezone_aware"):
+        prune_backups(directory, retention_days=30, now=datetime(2026, 12, 14))
+    with pytest.raises(BackupError, match="retention_days"):
+        prune_backups(directory, retention_days=True)

@@ -417,3 +417,5 @@ def test_api_and_operator_token_comparison_handles_non_ascii_input():
 def test_backup_retention_days_have_a_bounded_range():
     with pytest.raises(ValueError, match="between 1 and 36500"):
         Settings(backup_retention_days=36_501).validate()
+    with pytest.raises(ValueError, match="between 1 and 36500"):
+        Settings(backup_retention_days=True).validate()

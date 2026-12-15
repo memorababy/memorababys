@@ -50,7 +50,11 @@ class Settings:
             raise ValueError("max_in_flight must be between 1 and 4")
         if self.max_text_chars < 1 or self.max_text_chars > 100_000:
             raise ValueError("max_text_chars must be between 1 and 100000")
-        if not 1 <= self.backup_retention_days <= 36_500:
+        if (
+            isinstance(self.backup_retention_days, bool)
+            or not isinstance(self.backup_retention_days, int)
+            or not 1 <= self.backup_retention_days <= 36_500
+        ):
             raise ValueError("backup_retention_days must be between 1 and 36500")
         if not self.namespace.strip():
             raise ValueError("namespace must not be blank")

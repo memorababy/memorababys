@@ -234,7 +234,11 @@ def prune_backups(
     now: datetime | None = None,
 ) -> BackupPruneReport:
     """Remove only MEMORA-generated backup files older than the retention window."""
-    if not 1 <= retention_days <= 36_500:
+    if (
+        isinstance(retention_days, bool)
+        or not isinstance(retention_days, int)
+        or not 1 <= retention_days <= 36_500
+    ):
         raise BackupError("retention_days_must_be_between_1_and_36500")
     directory = Path(backup_directory).expanduser()
     if directory.is_symlink():
@@ -243,6 +247,11 @@ def prune_backups(
         return BackupPruneReport(str(directory), retention_days, 0, (), 0)
     if not directory.is_dir():
         raise BackupError("backup_directory_is_not_a_directory")
+    directory = directory.resolve()
+    if os.name != "nt" and stat.S_IMODE(directory.stat().st_mode) & 0o077:
+        raise BackupError("backup_directory_permissions_are_too_open")
+    if now is not None and (now.tzinfo is None or now.utcoffset() is None):
+        raise BackupError("now_must_be_timezone_aware")
 
     cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)
     removed: list[str] = []
