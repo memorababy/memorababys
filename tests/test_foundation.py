@@ -60,11 +60,16 @@ def test_migrations_create_expected_tables_and_predicates(database):
 
 @pytest.mark.parametrize(
     "field",
-    ["busy_timeout_ms", "sqlite_cache_kib", "max_in_flight", "max_text_chars", "backup_retention_days"],
+    ["busy_timeout_ms", "sqlite_cache_kib", "max_in_flight", "max_text_chars"],
 )
 def test_settings_reject_boolean_integer_values(field):
     with pytest.raises(ValueError, match=f"{field} must be an integer"):
         Settings(**{field: True}).validate()
+
+
+def test_settings_reject_boolean_backup_retention_days():
+    with pytest.raises(ValueError, match="between 1 and 36500"):
+        Settings(backup_retention_days=True).validate()
 
 
 def test_settings_reject_non_string_namespace():
