@@ -1,7 +1,8 @@
-"""Transactional, numbered SQL migrations."""
+"""Transactional, numbered SQL migrations with immutable checksums."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 from importlib.resources import files
@@ -30,30 +31,72 @@ def _migration_files() -> list[tuple[int, str, str]]:
 
 
 def apply_migrations(connection: sqlite3.Connection) -> list[str]:
-    """Apply each unapplied migration atomically and return applied names."""
+    """Apply each unapplied migration atomically and verify the applied history."""
     connection.execute(
         """CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
+            checksum_sha256 TEXT NOT NULL,
             applied_at TEXT NOT NULL
         ) STRICT"""
     )
-    existing = {
-        int(row[0]): str(row[1])
-        for row in connection.execute("SELECT version, name FROM schema_migrations")
+    columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(schema_migrations)")
     }
-    applied: list[str] = []
-    for version, name, sql in _migration_files():
-        if version in existing:
-            if existing[version] != name:
-                raise MigrationError(f"migration {version:04d} was recorded under a different name")
+    if "checksum_sha256" not in columns:
+        # Existing installations predate migration checksums. Backfill the
+        # current package hashes once, then enforce immutability on later boots.
+        connection.execute(
+            "ALTER TABLE schema_migrations ADD COLUMN checksum_sha256 TEXT NOT NULL DEFAULT ''"
+        )
+
+    migration_files = _migration_files()
+    available = {
+        version: (name, hashlib.sha256(sql.encode("utf-8")).hexdigest())
+        for version, name, sql in migration_files
+    }
+    existing_rows = connection.execute(
+        "SELECT version, name, checksum_sha256 FROM schema_migrations ORDER BY version"
+    ).fetchall()
+    existing = {
+        int(row[0]): (str(row[1]), str(row[2]))
+        for row in existing_rows
+    }
+
+    unknown_versions = sorted(set(existing) - set(available))
+    if unknown_versions:
+        versions = ", ".join(f"{version:04d}" for version in unknown_versions)
+        raise MigrationError(f"database records migrations missing from this package: {versions}")
+    if existing:
+        expected_prefix = set(range(1, max(existing) + 1))
+        if set(existing) != expected_prefix:
+            raise MigrationError("database migration history is not a consecutive prefix")
+
+    for version, (name, checksum) in available.items():
+        if version not in existing:
             continue
+        existing_name, existing_checksum = existing[version]
+        if existing_name != name:
+            raise MigrationError(f"migration {version:04d} was recorded under a different name")
+        if existing_checksum and existing_checksum != checksum:
+            raise MigrationError(f"migration {version:04d} checksum mismatch")
+        if not existing_checksum:
+            connection.execute(
+                "UPDATE schema_migrations SET checksum_sha256 = ? WHERE version = ?",
+                (checksum, version),
+            )
+
+    applied: list[str] = []
+    for version, name, sql in migration_files:
+        if version in existing:
+            continue
+        checksum = available[version][1]
         timestamp = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
         script = (
             "BEGIN IMMEDIATE;\n"
             + sql
-            + f"\nINSERT INTO schema_migrations(version, name, applied_at) "
-              f"VALUES ({version}, '{name}', {timestamp});\nCOMMIT;"
+            + f"\nINSERT INTO schema_migrations(version, name, checksum_sha256, applied_at) "
+              f"VALUES ({version}, '{name}', '{checksum}', {timestamp});\nCOMMIT;"
         )
         try:
             connection.executescript(script)
