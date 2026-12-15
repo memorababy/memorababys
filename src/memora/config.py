@@ -47,7 +47,6 @@ class Settings:
             ("sqlite_cache_kib", self.sqlite_cache_kib),
             ("max_in_flight", self.max_in_flight),
             ("max_text_chars", self.max_text_chars),
-            ("backup_retention_days", self.backup_retention_days),
         )
         for name, value in integer_settings:
             if isinstance(value, bool) or not isinstance(value, int):
