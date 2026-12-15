@@ -55,8 +55,8 @@ class EpisodeDetail:
 
 def split_text(text: str, max_chars: int = 1_200) -> tuple[TextSegment, ...]:
     """Split text into contiguous slices without losing or changing a character."""
-    if max_chars < 1:
-        raise ValueError("max_chars must be positive")
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError("max_chars must be a positive integer")
     if not text:
         return ()
 
@@ -86,9 +86,11 @@ def split_text(text: str, max_chars: int = 1_200) -> tuple[TextSegment, ...]:
 
 
 def _canonical_json(value: Mapping[str, Any]) -> str:
+    if not isinstance(value, Mapping) or any(not isinstance(key, str) for key in value):
+        raise ValueError("metadata must be a JSON object with string keys")
     try:
         encoded = json.dumps(
-            value,
+            dict(value),
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -160,11 +162,11 @@ def ingest_text(
         raise ValueError("text must not contain a NUL character")
     if len(text) > settings.max_text_chars:
         raise ValueError("text exceeds the configured character limit")
-    if not _SOURCE_KIND.fullmatch(source_kind):
+    if not isinstance(source_kind, str) or not _SOURCE_KIND.fullmatch(source_kind):
         raise ValueError("source_kind must use lowercase letters, numbers, underscores or hyphens")
-    if source_reliability not in _ALLOWED_RELIABILITY:
+    if not isinstance(source_reliability, str) or source_reliability not in _ALLOWED_RELIABILITY:
         raise ValueError("source_reliability is not supported")
-    if not caller_id.strip() or len(caller_id) > 128:
+    if not isinstance(caller_id, str) or not caller_id.strip() or len(caller_id) > 128:
         raise ValueError("caller_id must contain 1 to 128 characters")
     for name, value in (
         ("source_external_ref", source_external_ref),
@@ -172,12 +174,20 @@ def ingest_text(
         ("origin_external_ref", origin_external_ref),
         ("language", language),
     ):
-        if value is not None and len(value) > 512:
-            raise ValueError(f"{name} is too long")
-    if idempotency_key is not None and (not idempotency_key.strip() or len(idempotency_key) > 256):
-        raise ValueError("idempotency_key must contain 1 to 256 non-whitespace characters")
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be text")
+            if len(value) > 512:
+                raise ValueError(f"{name} is too long")
+            if name in {"source_external_ref", "source_name", "origin_external_ref"} and not value.strip():
+                raise ValueError(f"{name} must not be blank")
+    if idempotency_key is not None:
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 256:
+            raise ValueError("idempotency_key must contain 1 to 256 non-whitespace characters")
+    if isinstance(max_segment_chars, bool) or not isinstance(max_segment_chars, int) or max_segment_chars < 1:
+        raise ValueError("max_segment_chars must be a positive integer")
 
-    metadata_json = _canonical_json(metadata or {})
+    metadata_json = _canonical_json(metadata if metadata is not None else {})
     occurred_at_value = _timestamp(occurred_at)
     content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
     key_hash = (
