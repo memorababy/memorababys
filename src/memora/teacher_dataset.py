@@ -24,6 +24,11 @@ _MAX_DATASET_LINES = 10_000
 _MAX_DATASET_LINE_BYTES = 5 * 1024 * 1024
 
 
+def _jsonl_lines(content: str) -> list[str]:
+    """Split physical LF/CRLF JSONL records without treating Unicode separators as delimiters."""
+    return [line[:-1] if line.endswith("\\r") else line for line in content.split("\\n")]
+
+
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
@@ -257,7 +262,7 @@ def export_accepted_teacher_data_jsonl(
     validate_teacher_dataset_jsonl(content, tokens)
 
     exported: list[str] = []
-    for line in content.splitlines():
+    for line in _jsonl_lines(content):
         if not line.strip():
             continue
         raw: Any = json.loads(line)
@@ -306,7 +311,7 @@ def validate_teacher_dataset_jsonl(
     if len(encoded) > _MAX_DATASET_BYTES:
         raise ValueError("dataset_exceeds_64_mib_limit")
 
-    lines = content.splitlines()
+    lines = _jsonl_lines(content)
     if len(lines) > _MAX_DATASET_LINES:
         raise ValueError("dataset_exceeds_10000_lines")
 
