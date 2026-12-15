@@ -229,6 +229,57 @@ def test_per_entity_claim_expansion_reports_truncation(database):
     assert len(result.claims) == 40
 
 
+def test_per_claim_link_expansion_reports_truncation(database):
+    text = "The archive note mentions Hub as its owner."
+    episode_id = _add_episode(database, text)
+    entities = [{
+        "ref": "hub", "entity_type": "organisation", "name": "Hub",
+        "mentions": [{"start_char": text.index("Hub"), "end_char": text.index("Hub") + 3}],
+    }]
+    entities.extend(
+        {"ref": f"alias-{index}", "entity_type": "person", "name": f"Alias {index}"}
+        for index in range(41)
+    )
+    claims = []
+    for index in range(42):
+        ref = "hub" if index == 0 else f"alias-{index - 1}"
+        claims.append({
+            "subject_ref": ref,
+            "predicate_id": "has_attribute",
+            "object_value": f"fact-{index}",
+            "evidence": [{
+                "start_char": 0,
+                "end_char": len(text),
+                "quote": text,
+                "mode": "stated",
+                "extraction_confidence": 0.9,
+                "attributions": [{"entity_ref": ref, "act": "said"}],
+            }],
+        })
+    store_extraction(database, Settings(), episode_id, {
+        "extractor_name": "retrieval-claim-link-truncation-fixture",
+        "extractor_version": "1",
+        "entities": entities,
+        "claims": claims,
+    })
+    claim_ids = {
+        str(row["object_literal_json"]): str(row["id"])
+        for row in database.execute("SELECT id, object_literal_json FROM claims").fetchall()
+    }
+    primary_claim = claim_ids['"fact-0"']
+    for index in range(1, 42):
+        database.execute(
+            """INSERT INTO claim_links (id, from_claim_id, to_claim_id, kind, basis, created_at)
+               VALUES (?, ?, ?, 'derived_from', 'synthetic truncation test', '2026-01-01T00:00:00Z')""",
+            (f"claim-link-truncation-{index}", primary_claim, claim_ids[f'"fact-{index}"']),
+        )
+
+    result = retrieve_text(database, Settings(), "archive", max_hops=1, limit=50)
+
+    assert result.expansion_truncated is True
+    assert any(claim.claim_id == primary_claim for claim in result.claims)
+
+
 def test_time_filter_excludes_unknown_and_out_of_window_evidence(database):
     _, second_episode, _, located_in_id = _store_work_graph(database)
     unknown_episode = _add_episode(database, "A Linus note with unknown date.")
