@@ -85,7 +85,7 @@ def test_teacher_dataset_validates_unicode_offsets_and_keeps_proposals_out_of_tr
     assert report.evaluation_eligible == 0
 
 
-@pytest.mark.parametrize("separator", ["\\u2028", "\\u2029", "\\u0085"])
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
 def test_jsonl_unicode_line_separators_remain_inside_source_text(separator):
     token = "review-secret-" + "r" * 40
     text = f'Ada said, "I like pears."{separator}A second sentence.'
@@ -109,7 +109,7 @@ def test_jsonl_unicode_line_separators_remain_inside_source_text(separator):
 
 def test_jsonl_crlf_record_delimiters_are_supported():
     record = _record('Ada said, "I like pears."')
-    content = _jsonl(record).replace("\\n", "\\r\\n")
+    content = _jsonl(record).replace("\n", "\r\n")
     report = validate_teacher_dataset_jsonl(content)
     assert report.records == 1
 
