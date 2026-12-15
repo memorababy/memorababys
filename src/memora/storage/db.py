@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 from pathlib import Path
 from types import TracebackType
 from typing import Literal
@@ -96,7 +97,7 @@ def _secure_regular_file(path: Path, *, create: bool) -> None:
 
 def _secure_sqlite_paths(database_path: Path, *, create_database: bool = False) -> None:
     _secure_regular_file(database_path, create=create_database)
-    for suffix in ("-wal", "-shm"):
+    for suffix in ("-wal", "-shm", "-journal"):
         _secure_regular_file(Path(f"{database_path}{suffix}"), create=False)
 
 
@@ -110,6 +111,8 @@ def connect(database_path: str | Path, settings: Settings | None = None) -> sqli
         path = path.expanduser()
         parent = path.parent.resolve()
         _create_private_parents(parent)
+        if os.name != "nt" and stat.S_IMODE(parent.stat().st_mode) & 0o022:
+            raise DatabaseCapabilityError("database parent directory must not be group/world writable")
         path = parent / path.name
         _secure_sqlite_paths(path, create_database=True)
 
@@ -128,7 +131,9 @@ def connect(database_path: str | Path, settings: Settings | None = None) -> sqli
         connection.execute(f"PRAGMA cache_size = -{active.sqlite_cache_kib}")
         connection.execute("PRAGMA mmap_size = 0")
         if not is_memory:
-            connection.execute("PRAGMA journal_mode = WAL")
+            journal_mode = str(connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]).lower()
+            if journal_mode != "wal":
+                raise DatabaseCapabilityError("SQLite WAL journal mode could not be enabled")
             _secure_sqlite_paths(path)
         return connection
     except Exception:

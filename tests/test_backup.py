@@ -32,6 +32,7 @@ def test_backup_create_verify_and_restore_round_trip(tmp_path):
     assert Path(created.path).parent == backup_directory
     assert not Path(f"{created.path}-wal").exists()
     assert not Path(f"{created.path}-shm").exists()
+    assert not Path(f"{created.path}-journal").exists()
     assert created.size_bytes > 0
     assert len(created.sha256) == 64
     assert created.integrity.ok
@@ -143,3 +144,45 @@ def test_backup_pruning_rejects_naive_clock_and_boolean_retention(tmp_path):
         prune_backups(directory, retention_days=30, now=datetime(2026, 12, 14))
     with pytest.raises(BackupError, match="retention_days"):
         prune_backups(directory, retention_days=True)
+
+
+def test_backup_verification_and_restore_reject_sqlite_sidecars(tmp_path):
+    database_path, settings = _database_with_episode(tmp_path)
+    backup = create_backup(database_path, tmp_path / "backups", settings)
+    sidecar = Path(f"{backup.path}-wal")
+    sidecar.write_bytes(b"untrusted sidecar")
+    if os.name != "nt":
+        sidecar.chmod(0o600)
+    destination = tmp_path / "restored-with-sidecar.sqlite3"
+
+    with pytest.raises(BackupError, match="standalone_sqlite_file"):
+        verify_backup(backup.path)
+    with pytest.raises(BackupError, match="standalone_sqlite_file"):
+        restore_backup(backup.path, destination)
+    assert not destination.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics differ on Windows")
+def test_backup_verification_rejects_sidecar_symlinks(tmp_path):
+    database_path, settings = _database_with_episode(tmp_path)
+    backup = create_backup(database_path, tmp_path / "backups", settings)
+    target = tmp_path / "outside-sidecar"
+    target.write_text("untrusted sidecar target", encoding="utf-8")
+    Path(f"{backup.path}-journal").symlink_to(target)
+
+    with pytest.raises(BackupError, match="sidecar_must_not_be_a_symlink"):
+        verify_backup(backup.path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions are not enforced on Windows")
+def test_backup_verification_rejects_group_world_writable_parent(tmp_path):
+    database_path, settings = _database_with_episode(tmp_path)
+    backup = create_backup(database_path, tmp_path / "private-backups", settings)
+    open_directory = tmp_path / "shared-backups"
+    open_directory.mkdir(mode=0o777)
+    open_directory.chmod(0o777)
+    moved_backup = open_directory / Path(backup.path).name
+    Path(backup.path).replace(moved_backup)
+
+    with pytest.raises(BackupError, match="input_directory_must_not_be_group_world_writable"):
+        verify_backup(moved_backup)

@@ -75,10 +75,24 @@ def _validate_new_destination(path: Path) -> None:
         raise BackupError("backup_output_already_exists")
 
 
+def _reject_backup_sidecars(path: Path) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.is_symlink():
+            raise BackupError("backup_sqlite_sidecar_must_not_be_a_symlink")
+        if sidecar.exists():
+            raise BackupError("backup_must_be_a_standalone_sqlite_file_without_sidecars")
+
+
 def _validate_backup_file(path: Path) -> Path:
     candidate = path.expanduser()
     if candidate.is_symlink() or not candidate.is_file():
         raise BackupError("backup_input_must_be_a_regular_file")
+    parent = candidate.parent.resolve()
+    if os.name != "nt" and stat.S_IMODE(parent.stat().st_mode) & 0o022:
+        raise BackupError("backup_input_directory_must_not_be_group_world_writable")
+    candidate = parent / candidate.name
+    _reject_backup_sidecars(candidate)
     if os.name != "nt" and stat.S_IMODE(candidate.stat().st_mode) & 0o077:
         raise BackupError("backup_file_permissions_are_too_open")
     return candidate.resolve()
@@ -133,6 +147,7 @@ def _publish_snapshot(source: sqlite3.Connection, destination: Path) -> BackupRe
         integrity = _validate_connection(target)
         target.close()
         target = None
+        _reject_backup_sidecars(temporary_path)
 
         with temporary_path.open("rb") as snapshot:
             os.fsync(snapshot.fileno())
@@ -193,6 +208,9 @@ def verify_backup(backup_path: str | Path) -> BackupReport:
     connection: sqlite3.Connection | None = None
     try:
         connection = _readonly_connection(path)
+        journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+        if journal_mode != "delete":
+            raise BackupError("backup_must_use_standalone_delete_journal_mode")
         integrity = _validate_connection(connection)
     except sqlite3.DatabaseError as exc:
         raise BackupError("backup_is_not_a_valid_MEMORA_database") from exc

@@ -315,7 +315,7 @@ def test_database_and_sidecars_use_private_permissions(tmp_path):
     assert stat.S_IMODE(database_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(database_path.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(database_path.parent.parent.stat().st_mode) == 0o700
-    for suffix in ("-wal", "-shm"):
+    for suffix in ("-wal", "-shm", "-journal"):
         sidecar = Path(f"{database_path}{suffix}")
         if sidecar.exists():
             assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
@@ -347,15 +347,34 @@ def test_database_symlink_is_rejected(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics differ on Windows")
-def test_sqlite_sidecar_symlink_is_rejected(tmp_path):
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_sqlite_sidecar_symlink_is_rejected(tmp_path, suffix):
     database_path = tmp_path / "memora.sqlite3"
     sqlite3.connect(database_path).close()
     sidecar_target = tmp_path / "sidecar-target"
     sidecar_target.write_text("not a SQLite sidecar", encoding="utf-8")
-    Path(f"{database_path}-wal").symlink_to(sidecar_target)
+    Path(f"{database_path}{suffix}").symlink_to(sidecar_target)
 
     with pytest.raises(DatabaseCapabilityError, match="must not be symlinks"):
         connect(database_path, Settings())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions are not enforced on Windows")
+def test_database_parent_rejects_group_or_world_write_permissions(tmp_path):
+    parent = tmp_path / "shared"
+    parent.mkdir(mode=0o777)
+    parent.chmod(0o777)
+
+    with pytest.raises(DatabaseCapabilityError, match="group/world writable"):
+        connect(parent / "memora.sqlite3", Settings())
+
+
+def test_database_connection_requires_wal_journal_mode(tmp_path):
+    connection = connect(tmp_path / "wal-required.sqlite3", Settings())
+    try:
+        assert str(connection.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
+    finally:
+        connection.close()
 
 
 def test_connection_context_manager_closes_sqlite_connection(tmp_path):
