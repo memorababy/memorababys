@@ -314,6 +314,7 @@ def test_ledger_replay_is_idempotent_and_contains_no_memory_text(database, tmp_p
     )
     assert replay.replayed == 1
     assert replay.already_present == 0
+    assert replay.scrub_pending == ()
     assert backup_connection.execute(
         "SELECT content FROM episodes WHERE id = ?", (episode_id,)
     ).fetchone()[0] is None
@@ -323,6 +324,7 @@ def test_ledger_replay_is_idempotent_and_contains_no_memory_text(database, tmp_p
     )
     assert second.replayed == 0
     assert second.already_present == 1
+    assert second.scrub_pending == ()
     report = check_database(backup_connection)
     assert report.ok, report.problems
     backup_connection.close()
