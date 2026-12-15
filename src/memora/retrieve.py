@@ -564,14 +564,17 @@ def retrieve_text(
             GROUP BY s.episode_id
             ORDER BY rank_score, s.episode_id
             LIMIT ?""",
-        (fts_expression, settings.namespace, settings.namespace, *episode_time_params, candidate_limit),
+        (fts_expression, settings.namespace, settings.namespace, *episode_time_params, candidate_limit + 1),
     ).fetchall()
 
     episode_scores: dict[str, float] = {}
     episode_channels: dict[str, dict[str, float]] = {}
     episode_hops: dict[str, int] = {}
     episode_segments: dict[str, list[SegmentMatch]] = {}
-    ranked_episode_ids = tuple(str(row["episode_id"]) for row in ranked_episode_rows)
+    episode_candidates_truncated = len(ranked_episode_rows) > candidate_limit
+    ranked_episode_ids = tuple(
+        str(row["episode_id"]) for row in ranked_episode_rows[:candidate_limit]
+    )
     for rank, episode_id in enumerate(ranked_episode_ids, start=1):
         score = _rrf(rank)
         episode_scores[episode_id] = score
@@ -623,8 +626,10 @@ def retrieve_text(
            WHERE claims_fts MATCH ? AND f.namespace = ? AND c.namespace = ?
            ORDER BY bm25(claims_fts), f.claim_id
            LIMIT ?""",
-        (fts_expression, settings.namespace, settings.namespace, candidate_limit),
+        (fts_expression, settings.namespace, settings.namespace, candidate_limit + 1),
     ).fetchall()
+    direct_claims_truncated = len(direct_claim_rows) > candidate_limit
+    direct_claim_rows = direct_claim_rows[:candidate_limit]
     claim_scores: dict[str, float] = {}
     claim_channels: dict[str, dict[str, float]] = {}
     claim_hops: dict[str, int] = {}
@@ -647,8 +652,10 @@ def retrieve_text(
              AND name_episode.namespace = ? AND name_episode.redaction_id IS NULL
            ORDER BY bm25(entity_names_fts), f.rowid
            LIMIT ?""",
-        (fts_expression, settings.namespace, settings.namespace, settings.namespace, candidate_limit),
+        (fts_expression, settings.namespace, settings.namespace, settings.namespace, candidate_limit + 1),
     ).fetchall()
+    direct_entity_names_truncated = len(name_rows) > candidate_limit
+    name_rows = name_rows[:candidate_limit]
     entity_scores: dict[str, float] = {}
     entity_channels: dict[str, dict[str, float]] = {}
     entity_hops: dict[str, int] = {}
@@ -659,6 +666,7 @@ def retrieve_text(
     # Mentions in matched episodes give the graph a deterministic bridge even
     # when a caller-provided extractor did not index the name as an alias.
     direct_episode_ids = tuple(episode_scores)
+    mention_seeds_truncated = False
     if direct_episode_ids:
         placeholders, ids = _placeholders(direct_episode_ids)
         mention_rows = connection.execute(
@@ -671,9 +679,10 @@ def retrieve_text(
                   AND m.entity_id IS NOT NULL AND ep.redaction_id IS NULL
                 ORDER BY m.entity_id
                 LIMIT ?""",
-            (*ids, settings.namespace, settings.namespace, _MAX_EXPANDED_ENTITIES),
+            (*ids, settings.namespace, settings.namespace, _MAX_EXPANDED_ENTITIES + 1),
         ).fetchall()
-        for row in mention_rows:
+        mention_seeds_truncated = len(mention_rows) > _MAX_EXPANDED_ENTITIES
+        for row in mention_rows[:_MAX_EXPANDED_ENTITIES]:
             entity_id = str(row["entity_id"])
             _add_candidate(
                 entity_scores, entity_channels, entity_hops, entity_id,
@@ -698,7 +707,11 @@ def retrieve_text(
     visited_entities = set(frontier_entities)
     visited_claims = set(frontier_claims)
     expansion_truncated = (
-        len(entity_scores) > _MAX_EXPANDED_ENTITIES
+        episode_candidates_truncated
+        or direct_claims_truncated
+        or direct_entity_names_truncated
+        or mention_seeds_truncated
+        or len(entity_scores) > _MAX_EXPANDED_ENTITIES
         or len(direct_claim_ids) > _MAX_EXPANDED_CLAIMS
     )
     entity_capacity_exhausted = False
