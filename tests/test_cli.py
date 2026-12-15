@@ -490,3 +490,38 @@ def test_cli_verified_backup_restore_and_retention(tmp_path, monkeypatch, capsys
     pruned = json.loads(capsys.readouterr().out)
     assert pruned["removed"] == [backup_path.name]
     assert not backup_path.exists()
+
+
+def test_cli_finalizes_a_pending_redaction(tmp_path, monkeypatch, capsys):
+    database_path = tmp_path / "pending.sqlite3"
+    secret = "x" * 48
+    settings = Settings(
+        database_path=database_path,
+        redaction_operator_tokens=(("operator", secret),),
+    )
+    initialize(database_path, settings)
+    connection = connect(database_path, settings)
+    connection.execute("BEGIN")
+    episode_id = ingest_text(connection, settings, "Synthetic pending scrub fixture.").episode_id
+    plan = plan_redaction(
+        connection, settings, "episode", episode_id, "subject_request", "requester"
+    )
+    execution = execute_redaction(
+        connection, settings, plan.redaction_id, plan.plan_sha256, "approver"
+    )
+    assert execution.scrub_pending is True
+    connection.commit()
+    connection.close()
+
+    monkeypatch.setenv("MEMORA_REDACTION_OPERATOR_TOKENS", json.dumps({"operator": secret}))
+    monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: secret)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["memora", "--database", str(database_path),
+         "redaction-finalize-scrub", "--redaction-id", plan.redaction_id],
+    )
+
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["scrub_pending"] is False
+    assert result["scrubbed_at"] is not None
