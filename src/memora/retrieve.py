@@ -674,7 +674,8 @@ def retrieve_text(
         len(entity_scores) > _MAX_EXPANDED_ENTITIES
         or len(direct_claim_ids) > _MAX_EXPANDED_CLAIMS
     )
-    capacity_exhausted = False
+    entity_capacity_exhausted = False
+    claim_capacity_exhausted = False
 
     for hop in range(1, max_hops + 1):
         next_entities: set[str] = set()
@@ -682,81 +683,83 @@ def retrieve_text(
 
         for entity_id in sorted(frontier_entities):
             base_score = entity_scores.get(entity_id, 0.0)
-            linked_entities, entity_links_truncated = _expand_same_as(connection, settings, entity_id)
-            expansion_truncated = expansion_truncated or entity_links_truncated
-            for linked_entity_id in linked_entities:
-                if linked_entity_id in visited_entities:
-                    continue
-                if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
-                    expansion_truncated = True
-                    capacity_exhausted = True
-                    break
-                visited_entities.add(linked_entity_id)
-                next_entities.add(linked_entity_id)
-                _add_candidate(
-                    entity_scores, entity_channels, entity_hops,
-                    linked_entity_id, base_score * (0.55**hop), "explicit_same_as", hop,
-                )
-            linked_claims, entity_claims_truncated = _expand_entity_claims(connection, settings, entity_id)
-            expansion_truncated = expansion_truncated or entity_claims_truncated
-            for linked_claim_id in linked_claims:
-                if linked_claim_id in visited_claims:
-                    continue
-                if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
-                    expansion_truncated = True
-                    capacity_exhausted = True
-                    break
-                visited_claims.add(linked_claim_id)
-                next_claims.add(linked_claim_id)
-                _add_candidate(
-                    claim_scores, claim_channels, claim_hops,
-                    linked_claim_id, base_score * (0.60**hop), "entity_claim_expansion", hop,
-                )
-            if capacity_exhausted:
-                break
+            if not entity_capacity_exhausted:
+                linked_entities, entity_links_truncated = _expand_same_as(connection, settings, entity_id)
+                expansion_truncated = expansion_truncated or entity_links_truncated
+                for linked_entity_id in linked_entities:
+                    if linked_entity_id in visited_entities:
+                        continue
+                    if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
+                        expansion_truncated = True
+                        entity_capacity_exhausted = True
+                        break
+                    visited_entities.add(linked_entity_id)
+                    next_entities.add(linked_entity_id)
+                    _add_candidate(
+                        entity_scores, entity_channels, entity_hops,
+                        linked_entity_id, base_score * (0.55**hop), "explicit_same_as", hop,
+                    )
+            if not claim_capacity_exhausted:
+                linked_claims, entity_claims_truncated = _expand_entity_claims(connection, settings, entity_id)
+                expansion_truncated = expansion_truncated or entity_claims_truncated
+                for linked_claim_id in linked_claims:
+                    if linked_claim_id in visited_claims:
+                        continue
+                    if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
+                        expansion_truncated = True
+                        claim_capacity_exhausted = True
+                        break
+                    visited_claims.add(linked_claim_id)
+                    next_claims.add(linked_claim_id)
+                    _add_candidate(
+                        claim_scores, claim_channels, claim_hops,
+                        linked_claim_id, base_score * (0.60**hop), "entity_claim_expansion", hop,
+                    )
 
-        for claim_id in sorted(frontier_claims):
-            base_score = claim_scores.get(claim_id, 0.0)
-            linked_claims, claim_links_truncated = _expand_claim_links(connection, settings, claim_id)
-            expansion_truncated = expansion_truncated or claim_links_truncated
-            for linked_claim_id in linked_claims:
-                if linked_claim_id in visited_claims:
-                    continue
-                if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
-                    expansion_truncated = True
-                    capacity_exhausted = True
+        if not claim_capacity_exhausted:
+            for claim_id in sorted(frontier_claims):
+                base_score = claim_scores.get(claim_id, 0.0)
+                linked_claims, claim_links_truncated = _expand_claim_links(connection, settings, claim_id)
+                expansion_truncated = expansion_truncated or claim_links_truncated
+                for linked_claim_id in linked_claims:
+                    if linked_claim_id in visited_claims:
+                        continue
+                    if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
+                        expansion_truncated = True
+                        claim_capacity_exhausted = True
+                        break
+                    visited_claims.add(linked_claim_id)
+                    next_claims.add(linked_claim_id)
+                    _add_candidate(
+                        claim_scores, claim_channels, claim_hops,
+                        linked_claim_id, base_score * (0.60**hop), "explicit_claim_link", hop,
+                    )
+                if claim_capacity_exhausted:
                     break
-                visited_claims.add(linked_claim_id)
-                next_claims.add(linked_claim_id)
-                _add_candidate(
-                    claim_scores, claim_channels, claim_hops,
-                    linked_claim_id, base_score * (0.60**hop), "explicit_claim_link", hop,
-                )
-            if capacity_exhausted:
-                break
 
         # Endpoints of newly discovered claims become the next BFS frontier.
-        endpoints_by_claim = _claim_endpoints(connection, settings, next_claims)
-        for endpoints in endpoints_by_claim.values():
-            for entity_id in endpoints:
-                if entity_id in visited_entities:
-                    continue
-                if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
-                    expansion_truncated = True
-                    capacity_exhausted = True
+        if not entity_capacity_exhausted:
+            endpoints_by_claim = _claim_endpoints(connection, settings, next_claims)
+            for endpoints in endpoints_by_claim.values():
+                for entity_id in endpoints:
+                    if entity_id in visited_entities:
+                        continue
+                    if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
+                        expansion_truncated = True
+                        entity_capacity_exhausted = True
+                        break
+                    visited_entities.add(entity_id)
+                    next_entities.add(entity_id)
+                    source_claim_score = max(
+                        (claim_scores.get(claim_id, 0.0) for claim_id in next_claims),
+                        default=0.0,
+                    )
+                    _add_candidate(
+                        entity_scores, entity_channels, entity_hops,
+                        entity_id, source_claim_score * 0.75, "expanded_claim_endpoint", hop,
+                    )
+                if entity_capacity_exhausted:
                     break
-                visited_entities.add(entity_id)
-                next_entities.add(entity_id)
-                source_claim_score = max(
-                    (claim_scores.get(claim_id, 0.0) for claim_id in next_claims),
-                    default=0.0,
-                )
-                _add_candidate(
-                    entity_scores, entity_channels, entity_hops,
-                    entity_id, source_claim_score * 0.75, "expanded_claim_endpoint", hop,
-                )
-            if capacity_exhausted:
-                break
 
         frontier_entities = next_entities
         frontier_claims = next_claims
