@@ -58,6 +58,29 @@ def test_migrations_create_expected_tables_and_predicates(database):
     assert database.execute("SELECT COUNT(*) FROM segments_fts").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["busy_timeout_ms", "sqlite_cache_kib", "max_in_flight", "max_text_chars", "backup_retention_days"],
+)
+def test_settings_reject_boolean_integer_values(field):
+    with pytest.raises(ValueError, match=f"{field} must be an integer"):
+        Settings(**{field: True}).validate()
+
+
+def test_settings_reject_non_string_namespace():
+    with pytest.raises(ValueError, match="namespace must be a non-blank string"):
+        Settings(namespace=None).validate()
+
+
+def test_settings_reject_non_string_credential_ids_and_tokens():
+    with pytest.raises(ValueError, match="API client IDs"):
+        Settings(api_access_tokens=((None, "a" * 40),)).validate()
+    with pytest.raises(ValueError, match="redaction operator IDs"):
+        Settings(redaction_operator_tokens=((None, "a" * 40), ("operator-b", "b" * 40))).validate()
+    with pytest.raises(ValueError, match="redaction operator tokens"):
+        Settings(redaction_operator_tokens=(("operator-a", None), ("operator-b", "b" * 40))).validate()
+
+
 def test_settings_reject_invalid_concurrency():
     with pytest.raises(ValueError, match="max_in_flight"):
         Settings(max_in_flight=5).validate()
