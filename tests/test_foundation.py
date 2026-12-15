@@ -80,6 +80,7 @@ def test_settings_require_two_unique_long_redaction_credentials():
 
 
 def test_settings_load_redaction_credentials_from_environment(monkeypatch):
+    monkeypatch.setenv("MEMORA_API_ACCESS_TOKENS", "{}")
     monkeypatch.setenv(
         "MEMORA_REDACTION_OPERATOR_TOKENS",
         '{"operator-a":"' + "a" * 40 + '","operator-b":"' + "b" * 40 + '"}',
