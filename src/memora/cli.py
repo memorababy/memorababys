@@ -17,6 +17,7 @@ from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
     RedactionError,
     execute_redaction,
+    finalize_redaction_scrub,
     plan_redaction,
     replay_redaction_ledger,
     write_redaction_ledger,
@@ -85,6 +86,11 @@ def build_parser() -> argparse.ArgumentParser:
     execute = subparsers.add_parser("redaction-execute", help="execute an exact approved redaction plan")
     execute.add_argument("--redaction-id", required=True)
     execute.add_argument("--expected-plan-sha256", required=True)
+
+    finalize_scrub = subparsers.add_parser(
+        "redaction-finalize-scrub", help="retry WAL truncation for a completed redaction"
+    )
+    finalize_scrub.add_argument("--redaction-id", required=True)
 
     export = subparsers.add_parser("redaction-export-ledger", help="export a privacy-minimized redaction ledger")
     export.add_argument("--output", type=Path, required=True)
@@ -383,6 +389,20 @@ def main() -> int:
                         "deleted_counts": execution_result.deleted_counts,
                         "updated_counts": execution_result.updated_counts,
                         "completed_at": execution_result.completed_at,
+                        "scrubbed_at": execution_result.scrubbed_at,
+                        "scrub_pending": execution_result.scrub_pending,
+                    }, indent=2))
+                    return 0
+                if args.command == "redaction-finalize-scrub":
+                    operator = _prompt_redaction_operator(settings)
+                    scrubbed_at = finalize_redaction_scrub(
+                        connection, settings, args.redaction_id
+                    )
+                    print(json.dumps({
+                        "redaction_id": args.redaction_id,
+                        "scrubbed_at": scrubbed_at,
+                        "scrub_pending": scrubbed_at is None,
+                        "operator": operator,
                     }, indent=2))
                     return 0
                 if args.command == "redaction-export-ledger":
@@ -400,6 +420,7 @@ def main() -> int:
                     "already_present": replay_result.already_present,
                     "target_absent": replay_result.target_absent,
                     "redaction_ids": list(replay_result.redaction_ids),
+                    "scrub_pending": list(replay_result.scrub_pending),
                 }, indent=2))
                 return 0
 
