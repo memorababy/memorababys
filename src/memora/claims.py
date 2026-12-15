@@ -43,9 +43,9 @@ class IdentifierInput(InputModel):
 
 
 class MentionInput(InputModel):
-    start_char: int = Field(ge=0)
-    end_char: int = Field(gt=0)
-    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    start_char: int = Field(ge=0, strict=True)
+    end_char: int = Field(gt=0, strict=True)
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0, strict=True)
 
 
 class EntityInput(InputModel):
@@ -71,12 +71,12 @@ class AttributionInput(InputModel):
 
 
 class EvidenceInput(InputModel):
-    start_char: int = Field(ge=0)
-    end_char: int = Field(gt=0)
+    start_char: int = Field(ge=0, strict=True)
+    end_char: int = Field(gt=0, strict=True)
     quote: str = Field(min_length=1, max_length=4_096)
     mode: Literal["stated", "reported", "believed", "hypothetical", "inferred"]
     hedged: bool = False
-    extraction_confidence: float = Field(ge=0.0, le=1.0)
+    extraction_confidence: float = Field(ge=0.0, le=1.0, strict=True)
     time_notes: dict[str, Any] | None = None
     attributions: list[AttributionInput] = Field(min_length=1, max_length=4)
 
