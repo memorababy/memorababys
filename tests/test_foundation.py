@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from conftest import insert_minimal_episode
 
+from memora.claims import store_extraction
 from memora.clock import FixedClock, utc_timestamp
 from memora.config import Settings
 from memora.ids import new_id
 from memora.ingest import ingest_text
-from memora.claims import store_extraction
 from memora.startup import initialize
 from memora.storage.db import DatabaseCapabilityError, check_sqlite_capabilities, connect
 from memora.storage.integrity import check_database
