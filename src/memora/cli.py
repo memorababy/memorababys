@@ -172,7 +172,8 @@ def main() -> int:
         print(json.dumps(payload, indent=2))
         return 0 if readiness_report.ready_for_model_integration else 1
 
-    if args.command == "teacher-data-validate":\n        try:
+    if args.command == "teacher-data-validate":
+        try:
             dataset_report = validate_teacher_dataset_jsonl(
                 args.input.read_text(encoding="utf-8"),
                 reviewer_tokens_from_env(),
