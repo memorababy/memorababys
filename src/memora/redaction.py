@@ -612,6 +612,10 @@ def execute_redaction(
     """Execute only an unchanged, explicitly approved plan in one SQL transaction."""
     settings.validate()
     approved_by = _validate_operator(approved_by, "approved_by")
+    connection.execute("PRAGMA secure_delete = ON")
+    secure_delete = connection.execute("PRAGMA secure_delete").fetchone()
+    if secure_delete is None or int(secure_delete[0]) != 1:
+        raise RedactionError("SQLite secure_delete must be enabled before redaction")
     savepoint = _begin_write_transaction(connection)
     try:
         redaction = connection.execute(
