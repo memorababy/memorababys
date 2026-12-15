@@ -798,7 +798,7 @@ def retrieve_text(
             EpisodeMatch(
                 episode_id=episode_id,
                 retrieval_score=episode_scores[episode_id],
-                rank_sources=tuple(sorted(episode_channels.get(episode_id, set()))),
+                rank_sources=tuple(sorted(episode_channels.get(episode_id, {}))),
                 graph_hops=episode_hops.get(episode_id, 0),
                 occurred_at=str(row["occurred_at"]) if row["occurred_at"] is not None else None,
                 ingested_at=str(row["ingested_at"]),
