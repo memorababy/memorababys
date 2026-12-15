@@ -145,6 +145,20 @@ def test_non_synthetic_record_is_rejected():
         validate_teacher_dataset_jsonl(_jsonl(record))
 
 
+def test_teacher_source_text_rejects_blank_and_nul_values():
+    blank = _record('Ada said, "I like pears."')
+    blank["source_text"] = "   "
+    blank["source_sha256"] = hashlib.sha256(blank["source_text"].encode("utf-8")).hexdigest()
+    with pytest.raises(ValueError, match="source_text_must_not_be_blank"):
+        validate_teacher_dataset_jsonl(_jsonl(blank))
+
+    nul = _record('Ada said, "I like pears."')
+    nul["source_text"] += "\\x00"
+    nul["source_sha256"] = hashlib.sha256(nul["source_text"].encode("utf-8")).hexdigest()
+    with pytest.raises(ValueError, match="source_text_must_not_contain_nul"):
+        validate_teacher_dataset_jsonl(_jsonl(nul))
+
+
 def test_source_hash_must_match_exact_source_text():
     record = _record('🧠 Ada said, "I like pears."')
     record["source_text"] += " Extra."
