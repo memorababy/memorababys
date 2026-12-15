@@ -133,8 +133,8 @@ class RetrieveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str = Field(min_length=1, max_length=2_000)
-    limit: int = Field(default=10, ge=1, le=50)
-    max_hops: int = Field(default=1, ge=0, le=2)
+    limit: int = Field(default=10, ge=1, le=50, strict=True)
+    max_hops: int = Field(default=1, ge=0, le=2, strict=True)
     occurred_after: AwareDatetime | None = None
     occurred_before: AwareDatetime | None = None
 
