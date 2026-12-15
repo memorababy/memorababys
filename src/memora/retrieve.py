@@ -542,16 +542,28 @@ def retrieve_text(
 
     # Channel 1: original episode segments.
     segment_rows = connection.execute(
-        f"""SELECT f.segment_id, s.episode_id, s.idx, s.start_char, s.end_char, s.text
-            FROM segments_fts f
-            JOIN segments s ON s.id = f.segment_id
-            JOIN episodes ep ON ep.id = s.episode_id
-            WHERE segments_fts MATCH ? AND f.namespace = ? AND ep.namespace = ?
-              AND ep.content IS NOT NULL AND ep.redaction_id IS NULL
-              {episode_time_clause}
-            ORDER BY bm25(segments_fts), s.episode_id, s.idx
+        f"""WITH ranked_segments AS (
+                SELECT f.segment_id, s.episode_id, s.idx, s.start_char, s.end_char, s.text,
+                       f.rank AS relevance,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY s.episode_id ORDER BY f.rank, s.idx
+                       ) AS episode_segment_rank
+                FROM segments_fts f
+                JOIN segments s ON s.id = f.segment_id
+                JOIN episodes ep ON ep.id = s.episode_id
+                WHERE segments_fts MATCH ? AND f.namespace = ? AND ep.namespace = ?
+                  AND ep.content IS NOT NULL AND ep.redaction_id IS NULL
+                  {episode_time_clause}
+            )
+            SELECT segment_id, episode_id, idx, start_char, end_char, text
+            FROM ranked_segments
+            WHERE episode_segment_rank <= ?
+            ORDER BY relevance, episode_id, idx
             LIMIT ?""",
-        (fts_expression, settings.namespace, settings.namespace, *episode_time_params, candidate_limit * 5),
+        (
+            fts_expression, settings.namespace, settings.namespace, *episode_time_params,
+            _MAX_SEGMENTS_PER_EPISODE, candidate_limit * _MAX_SEGMENTS_PER_EPISODE,
+        ),
     ).fetchall()
 
     episode_scores: dict[str, float] = {}
