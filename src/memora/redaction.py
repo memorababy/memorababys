@@ -740,11 +740,6 @@ def execute_redaction(
             "UPDATE redactions SET status = 'completed', completed_at = ? WHERE id = ?",
             (completed_at, redaction_id),
         )
-        connection.execute(
-            "UPDATE redactions SET scrubbed_at = ? WHERE id = ?",
-            (completed_at, redaction_id),
-        )
-
         from memora.storage.integrity import check_database
 
         report = check_database(connection)
