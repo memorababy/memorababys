@@ -85,6 +85,35 @@ def test_teacher_dataset_validates_unicode_offsets_and_keeps_proposals_out_of_tr
     assert report.evaluation_eligible == 0
 
 
+@pytest.mark.parametrize("separator", ["\\u2028", "\\u2029", "\\u0085"])
+def test_jsonl_unicode_line_separators_remain_inside_source_text(separator):
+    token = "review-secret-" + "r" * 40
+    text = f'Ada said, "I like pears."{separator}A second sentence.'
+    proposal = _record(text)
+    accepted = sign_teacher_dataset_record(
+        proposal,
+        reviewer_id="human-reviewer-1",
+        reviewer_token=token,
+        decision="accepted",
+    )
+    content = _jsonl(accepted)
+
+    report = validate_teacher_dataset_jsonl(content, {"human-reviewer-1": token})
+    exported = export_accepted_teacher_data_jsonl(
+        content, split="train", reviewer_tokens={"human-reviewer-1": token}
+    )
+
+    assert report.accepted == 1
+    assert json.loads(exported)["input_text"] == text
+
+
+def test_jsonl_crlf_record_delimiters_are_supported():
+    record = _record('Ada said, "I like pears."')
+    content = _jsonl(record).replace("\\n", "\\r\\n")
+    report = validate_teacher_dataset_jsonl(content)
+    assert report.records == 1
+
+
 def test_only_cryptographically_signed_human_accepted_train_records_are_training_eligible():
     token = "review-secret-" + "r" * 40
     proposal = _record('🧠 Ada said, "I like pears."')
