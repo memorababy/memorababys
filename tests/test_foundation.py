@@ -12,6 +12,8 @@ from conftest import insert_minimal_episode
 from memora.clock import FixedClock, utc_timestamp
 from memora.config import Settings
 from memora.ids import new_id
+from memora.ingest import ingest_text
+from memora.claims import store_extraction
 from memora.startup import initialize
 from memora.storage.db import DatabaseCapabilityError, check_sqlite_capabilities, connect
 from memora.storage.integrity import check_database
@@ -30,6 +32,80 @@ def test_startup_applies_all_migrations_and_is_repeatable(tmp_path):
     )
     assert second.applied_migrations == ()
     assert first.integrity.ok and second.integrity.ok
+
+
+def test_integrity_detects_segment_fts_content_mismatch(database):
+    episode = ingest_text(database, Settings(), "A synthetic segment for integrity checks.")
+    segment_id = str(database.execute(
+        "SELECT id FROM segments WHERE episode_id = ?", (episode.episode_id,)
+    ).fetchone()[0])
+    database.execute("UPDATE segments_fts SET text = 'tampered' WHERE segment_id = ?", (segment_id,))
+
+    report = check_database(database)
+
+    assert "segment_fts_content_mismatch" in report.problems
+
+
+def test_integrity_detects_duplicate_segment_fts_rows(database):
+    episode = ingest_text(database, Settings(), "A synthetic segment for duplicate index checks.")
+    row = database.execute(
+        "SELECT text, segment_id, namespace FROM segments_fts WHERE segment_id = "
+        "(SELECT id FROM segments WHERE episode_id = ?)",
+        (episode.episode_id,),
+    ).fetchone()
+    database.execute(
+        "INSERT INTO segments_fts (text, segment_id, namespace) VALUES (?, ?, ?)",
+        (row["text"], row["segment_id"], row["namespace"]),
+    )
+
+    report = check_database(database)
+
+    assert "duplicate_segment_fts_row" in report.problems
+
+
+def test_integrity_detects_entity_name_fts_content_mismatch(database):
+    episode = ingest_text(database, Settings(), "A synthetic entity name for integrity checks.")
+    store_extraction(database, Settings(), episode.episode_id, {
+        "extractor_name": "integrity-test",
+        "extractor_version": "1",
+        "entities": [{"ref": "person", "entity_type": "person", "name": "Ada"}],
+        "claims": [],
+    })
+    rowid = int(database.execute("SELECT rowid FROM entity_names LIMIT 1").fetchone()[0])
+    database.execute("UPDATE entity_names_fts SET name = 'Tampered' WHERE rowid = ?", (rowid,))
+
+    report = check_database(database)
+
+    assert "entity_name_fts_content_mismatch" in report.problems
+
+
+def test_integrity_detects_claim_fts_namespace_mismatch(database):
+    text = "Ada said, \"I like pears.\""
+    episode = ingest_text(database, Settings(), text)
+    store_extraction(database, Settings(), episode.episode_id, {
+        "extractor_name": "integrity-test",
+        "extractor_version": "1",
+        "entities": [{"ref": "ada", "entity_type": "person", "name": "Ada"}],
+        "claims": [{
+            "subject_ref": "ada",
+            "predicate_id": "has_attribute",
+            "object_value": "likes pears",
+            "evidence": [{
+                "start_char": text.index("I like pears."),
+                "end_char": text.index("I like pears.") + len("I like pears."),
+                "quote": "I like pears.",
+                "mode": "stated",
+                "extraction_confidence": 0.9,
+                "attributions": [{"entity_ref": "ada", "act": "said"}],
+            }],
+        }],
+    })
+    claim_id = str(database.execute("SELECT id FROM claims LIMIT 1").fetchone()[0])
+    database.execute("UPDATE claims_fts SET namespace = 'other' WHERE claim_id = ?", (claim_id,))
+
+    report = check_database(database)
+
+    assert "claim_fts_namespace_mismatch" in report.problems
 
 
 def test_sqlite_has_required_capabilities():
