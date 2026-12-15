@@ -411,3 +411,38 @@ def test_segment_search_preserves_episode_diversity_under_many_matches(database)
     assert dense_episode in returned_ids
     assert len(returned_ids) == 20
     assert returned_ids & other_episode_ids
+
+
+def test_entity_name_search_deduplicates_repeated_alias_rows(database):
+    settings = Settings()
+    for index in range(100):
+        episode_id = _add_episode(database, f"unrelated source passage {index}")
+        store_extraction(database, settings, episode_id, {
+            "extractor_name": "entity-name-fixture",
+            "extractor_version": "1",
+            "entities": [{
+                "ref": "linus",
+                "entity_type": "person",
+                "name": "Linus",
+                "identifier": {"scheme": "test.person", "value": "linus-main"},
+            }],
+            "claims": [],
+        })
+    for index in range(40):
+        episode_id = _add_episode(database, f"unrelated independent passage {index}")
+        store_extraction(database, settings, episode_id, {
+            "extractor_name": "entity-name-fixture",
+            "extractor_version": "1",
+            "entities": [{
+                "ref": "person",
+                "entity_type": "person",
+                "name": f"Linus Friend {index}",
+                "identifier": {"scheme": "test.person", "value": f"linus-friend-{index}"},
+            }],
+            "claims": [],
+        })
+
+    result = retrieve_text(database, settings, "Linus", limit=20, max_hops=0)
+
+    assert len(result.entities) == 20
+    assert any(entity.name.startswith("Linus Friend") for entity in result.entities)
