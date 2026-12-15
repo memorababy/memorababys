@@ -188,6 +188,42 @@ def test_direct_entity_name_candidate_cap_reports_truncation(database):
     assert result.expansion_truncated is True
 
 
+def test_duplicate_entity_alias_rows_do_not_starve_other_entities(database):
+    settings = Settings()
+    shared_identifier = {"scheme": "test.organisation", "value": "shared-target"}
+    for index in range(41):
+        episode_id = _add_episode(database, f"Unrelated synthetic memory {index}.")
+        store_extraction(database, settings, episode_id, {
+            "extractor_name": "repeated-alias-fixture",
+            "extractor_version": "1",
+            "entities": [{
+                "ref": "target",
+                "entity_type": "organisation",
+                "name": "Target",
+                "identifier": shared_identifier,
+            }],
+            "claims": [],
+        })
+    competitor_episode = _add_episode(database, "Another unrelated synthetic memory.")
+    store_extraction(database, settings, competitor_episode, {
+        "extractor_name": "repeated-alias-fixture",
+        "extractor_version": "1",
+        "entities": [{
+            "ref": "competitor",
+            "entity_type": "organisation",
+            "name": "Target Competitor",
+        }],
+        "claims": [],
+    })
+
+    result = retrieve_text(database, settings, "target", limit=10, max_hops=0)
+
+    names = {entity.name for entity in result.entities}
+    assert "Target" in names
+    assert "Target Competitor" in names
+    assert result.expansion_truncated is False
+
+
 def test_episode_mention_seed_cap_reports_truncation(database):
     names = [f"Entity{index}" for index in range(101)]
     text = "marker " + " ".join(names)
