@@ -172,3 +172,17 @@ def test_backup_verification_rejects_sidecar_symlinks(tmp_path):
 
     with pytest.raises(BackupError, match="sidecar_must_not_be_a_symlink"):
         verify_backup(backup.path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions are not enforced on Windows")
+def test_backup_verification_rejects_group_world_writable_parent(tmp_path):
+    database_path, settings = _database_with_episode(tmp_path)
+    backup = create_backup(database_path, tmp_path / "private-backups", settings)
+    open_directory = tmp_path / "shared-backups"
+    open_directory.mkdir(mode=0o777)
+    open_directory.chmod(0o777)
+    moved_backup = open_directory / Path(backup.path).name
+    Path(backup.path).replace(moved_backup)
+
+    with pytest.raises(BackupError, match="input_directory_must_not_be_group_world_writable"):
+        verify_backup(moved_backup)
