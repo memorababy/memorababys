@@ -23,9 +23,9 @@ from memora.redaction import (
     write_redaction_ledger,
 )
 from memora.startup import initialize
-from memora.training_readiness import assess_training_readiness
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
+from memora.training_readiness import assess_training_readiness
 from memora.teacher_dataset import (
     export_accepted_teacher_data_jsonl,
     reviewer_id_for_token,
