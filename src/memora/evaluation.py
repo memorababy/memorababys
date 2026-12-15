@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from memora.claims import ClaimInput, ExtractionPayload
 from memora.teacher_dataset import (
     TeacherDatasetRecord,
+    split_jsonl_lines,
     validate_extraction_payload,
     validate_teacher_dataset_jsonl,
 )
@@ -219,7 +220,7 @@ def evaluate_teacher_predictions(
         raise ValueError("prediction_dataset_exceeds_64_mib_limit")
 
     gold_records: dict[str, TeacherDatasetRecord] = {}
-    for line in dataset_content.splitlines():
+    for line in split_jsonl_lines(dataset_content):
         if not line.strip():
             continue
         raw = json.loads(line)
@@ -229,7 +230,7 @@ def evaluate_teacher_predictions(
     if not gold_records:
         raise ValueError(f"no_signed_accepted_examples_in_{split}_split")
 
-    prediction_lines = prediction_content.splitlines()
+    prediction_lines = split_jsonl_lines(prediction_content)
     if len(prediction_lines) > _MAX_PREDICTION_LINES:
         raise ValueError("prediction_dataset_exceeds_10000_lines")
     predictions: dict[str, ExtractionPayload] = {}
