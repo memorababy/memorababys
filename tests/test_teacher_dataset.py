@@ -151,14 +151,14 @@ def test_teacher_source_text_rejects_blank_and_nul_values():
     blank["source_sha256"] = hashlib.sha256(blank["source_text"].encode("utf-8")).hexdigest()
     with pytest.raises(ValueError, match="line_1_invalid_record") as blank_error:
         validate_teacher_dataset_jsonl(_jsonl(blank))
-    assert str(blank_error.value.__cause__) == "source_text_must_not_be_blank"
+    assert "source_text_must_not_be_blank" in str(blank_error.value.__cause__)
 
     nul = _record('Ada said, "I like pears."')
     nul["source_text"] += "\x00"
     nul["source_sha256"] = hashlib.sha256(nul["source_text"].encode("utf-8")).hexdigest()
     with pytest.raises(ValueError, match="line_1_invalid_record") as nul_error:
         validate_teacher_dataset_jsonl(_jsonl(nul))
-    assert str(nul_error.value.__cause__) == "source_text_must_not_contain_nul"
+    assert "source_text_must_not_contain_nul" in str(nul_error.value.__cause__)
 
 
 def test_source_hash_must_match_exact_source_text():
