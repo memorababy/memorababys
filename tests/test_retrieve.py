@@ -126,6 +126,20 @@ def test_lexical_retrieval_returns_exact_original_segment(database):
     assert "segments_fts" in episode.rank_sources
 
 
+def test_long_matching_episodes_do_not_consume_segment_candidate_budget(database):
+    text = "needle " * 14_285
+    episode_ids = {
+        _add_episode(database, text)
+        for _ in range(13)
+    }
+    assert len(episode_ids) == 13
+
+    result = retrieve_text(database, Settings(), "needle", limit=50)
+
+    assert {episode.episode_id for episode in result.episodes} == episode_ids
+    assert all(len(episode.matched_segments) == 3 for episode in result.episodes)
+
+
 def test_retrieval_fuses_claim_and_entity_name_channels(database):
     _, _, works_for_id, _ = _store_work_graph(database)
     result = retrieve_text(database, Settings(), "Linus")
