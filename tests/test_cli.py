@@ -145,7 +145,7 @@ def test_cli_signed_review_requires_token_and_writes_verifiable_decision(tmp_pat
     monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: reviewer_token)
     monkeypatch.setattr("builtins.input", lambda _prompt: "a")
 
-    text = "Synthetic example with no extracted claims.\\u2028Another sentence."
+    text = "Synthetic example with no extracted claims.\u2028Another sentence."
     record = {
         "schema_version": 1,
         "example_id": "review-cli-1",
@@ -224,7 +224,7 @@ def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypa
         "MEMORA_DATASET_REVIEWER_TOKENS",
         json.dumps({"reviewer-one": reviewer_token}),
     )
-    source_text = "Synthetic approved training example.\\u2028Second sentence."
+    source_text = "Synthetic approved training example.\u2028Second sentence."
     proposal = {
         "schema_version": 1,
         "example_id": "export-cli-1",
