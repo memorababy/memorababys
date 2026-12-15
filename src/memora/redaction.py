@@ -788,12 +788,11 @@ def finalize_redaction_scrub(
     ).fetchone()
     if row is None or str(row["status"]) != "completed":
         raise RedactionError("only a completed redaction can be scrub-finalized")
-    if row["scrubbed_at"] is not None:
-        return str(row["scrubbed_at"])
-
     checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     if checkpoint is None or int(checkpoint[0]) != 0:
         return None
+    if row["scrubbed_at"] is not None:
+        return str(row["scrubbed_at"])
 
     scrubbed_at = utc_timestamp(clock)
     savepoint = _begin_write_transaction(connection)
@@ -865,6 +864,11 @@ def export_redaction_ledger(
     settings: Settings,
 ) -> str:
     """Export completed redactions as a hash-chained JSONL ledger with no source text."""
+    if connection.in_transaction:
+        raise RedactionError("redaction ledger export requires no open transaction")
+    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint is None or int(checkpoint[0]) != 0:
+        raise RedactionError("redaction WAL scrub is pending; close active readers and retry")
     rows = connection.execute(
         """SELECT id, namespace, target_kind, target_id, target_ids_json, reason_code,
                   requested_by, approved_by, created_at, approved_at, completed_at, plan_sha256
