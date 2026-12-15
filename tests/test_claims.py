@@ -69,6 +69,20 @@ def test_claim_span_and_confidence_fields_reject_booleans(model, payload):
         model.model_validate(payload)
 
 
+def test_claim_confidence_accepts_integer_numbers_but_not_booleans():
+    mention = MentionInput.model_validate({"start_char": 0, "end_char": 5, "confidence": 1})
+    evidence = EvidenceInput.model_validate({
+        "start_char": 0,
+        "end_char": 4,
+        "quote": "text",
+        "mode": "stated",
+        "extraction_confidence": 1,
+        "attributions": [{"entity_ref": "speaker", "act": "said"}],
+    })
+    assert mention.confidence == 1.0
+    assert evidence.extraction_confidence == 1.0
+
+
 def test_store_claims_entities_mentions_evidence_and_attribution(database):
     settings = Settings()
     text = 'Linus said: "I eat cakes."'
