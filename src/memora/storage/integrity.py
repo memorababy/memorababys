@@ -173,6 +173,26 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
                WHERE f.segment_id IS NULL LIMIT 1""",
         ),
         (
+            "duplicate_segment_fts_row",
+            """SELECT segment_id FROM segments_fts GROUP BY segment_id HAVING COUNT(*) > 1 LIMIT 1""",
+        ),
+        (
+            "segment_fts_content_mismatch",
+            """SELECT s.id FROM segments s
+               JOIN segments_fts f ON f.segment_id = s.id
+               JOIN episodes ep ON ep.id = s.episode_id
+               WHERE f.text <> s.text OR f.namespace <> ep.namespace LIMIT 1""",
+        ),
+        (
+            "duplicate_claim_fts_row",
+            """SELECT claim_id FROM claims_fts GROUP BY claim_id HAVING COUNT(*) > 1 LIMIT 1""",
+        ),
+        (
+            "claim_fts_namespace_mismatch",
+            """SELECT c.id FROM claims c JOIN claims_fts f ON f.claim_id = c.id
+               WHERE f.namespace <> c.namespace LIMIT 1""",
+        ),
+        (
             "orphan_segment_fts_row",
             """SELECT f.segment_id FROM segments_fts f LEFT JOIN segments s ON s.id = f.segment_id
                WHERE s.id IS NULL LIMIT 1""",
@@ -187,6 +207,14 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
             """SELECT n.id FROM entity_names n
                LEFT JOIN entity_names_fts f ON f.rowid = n.rowid
                WHERE f.rowid IS NULL LIMIT 1""",
+        ),
+        (
+            "entity_name_fts_content_mismatch",
+            """SELECT n.id FROM entity_names n
+               JOIN entities ent ON ent.id = n.entity_id
+               JOIN entity_names_fts f ON f.rowid = n.rowid
+               WHERE f.name <> n.name OR f.entity_id <> n.entity_id
+                  OR f.episode_id <> n.episode_id OR f.namespace <> ent.namespace LIMIT 1""",
         ),
         (
             "orphan_entity_name_fts_row",
