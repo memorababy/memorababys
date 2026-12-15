@@ -50,7 +50,7 @@ class DatasetInput(BaseModel):
 
 
 class HumanReview(DatasetInput):
-    reviewer_id: str = Field(min_length=1, max_length=128)
+    reviewer_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     reviewed_at: AwareDatetime
     note: str | None = Field(default=None, max_length=2_000)
     signature: str = Field(pattern=_HEX_SHA256)
@@ -74,6 +74,10 @@ class TeacherDatasetRecord(DatasetInput):
 
     @model_validator(mode="after")
     def validate_record(self) -> TeacherDatasetRecord:
+        if not self.source_text.strip():
+            raise ValueError("source_text_must_not_be_blank")
+        if "\x00" in self.source_text:
+            raise ValueError("source_text_must_not_contain_nul")
         actual_hash = hashlib.sha256(self.source_text.encode("utf-8")).hexdigest()
         if actual_hash != self.source_sha256:
             raise ValueError("source_sha256 does not match source_text")
