@@ -1,8 +1,8 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
 import json
 import sqlite3
-from collections.abc import AsyncIterator, Generator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Generator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from threading import BoundedSemaphore
 from typing import Annotated, Any, Literal
@@ -16,7 +16,7 @@ from memora.config import Settings
 from memora.extractors import (
     ExtractionProvider,
     ExtractionProviderError,
-    run_provider_extraction,
+    run_provider_extraction_with_connections,
 )
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
 from memora.redaction import RedactionError, execute_redaction, finalize_redaction_scrub, plan_redaction
@@ -229,6 +229,7 @@ def create_app(
         yield
 
     in_flight = BoundedSemaphore(active.max_in_flight)
+    provider_in_flight = BoundedSemaphore(active.max_in_flight)
 
     def api_access_dependency(api_key: Annotated[str | None, Header(alias="X-Memora-API-Key")] = None) -> str:
         if not active.api_access_tokens:
@@ -244,17 +245,19 @@ def create_app(
 
     ApiAccess = Annotated[str, Depends(api_access_dependency)]
 
-    def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
+    @contextmanager
+    def managed_connection() -> Iterator[sqlite3.Connection]:
         if not in_flight.acquire(blocking=False):
             raise HTTPException(status_code=503, detail={"code": "capacity_exceeded"})
-        connection: sqlite3.Connection | None = None
         try:
-            connection = connect(active.database_path, active)
-            yield connection
+            with connect(active.database_path, active) as connection:
+                yield connection
         finally:
-            if connection is not None:
-                connection.close()
             in_flight.release()
+
+    def connection_dependency() -> Generator[sqlite3.Connection, None, None]:
+        with managed_connection() as connection:
+            yield connection
 
     ConnectionDependency = Annotated[sqlite3.Connection, Depends(connection_dependency)]
     app = FastAPI(
@@ -337,24 +340,28 @@ def create_app(
     def provider_extract_endpoint(
         episode_id: str,
         response: Response,
-        connection: ConnectionDependency,
         _api_access: ApiAccess,
     ) -> ProviderExtractionResponse:
         if extraction_provider is None:
             raise HTTPException(status_code=503, detail={"code": "extractor_not_configured"})
+        if not provider_in_flight.acquire(blocking=False):
+            raise HTTPException(status_code=503, detail={"code": "provider_capacity_exceeded"})
         try:
-            result = run_provider_extraction(
-                connection,
-                active,
-                episode_id,
-                extraction_provider,
-            )
-        except ExtractionProviderError as exc:
-            if exc.code == "episode_not_found":
-                raise HTTPException(status_code=404, detail={"code": exc.code}) from exc
-            if exc.code == "provider_call_failed":
-                raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
-            raise HTTPException(status_code=422, detail={"code": exc.code}) from exc
+            try:
+                result = run_provider_extraction_with_connections(
+                    managed_connection,
+                    active,
+                    episode_id,
+                    extraction_provider,
+                )
+            except ExtractionProviderError as exc:
+                if exc.code == "episode_not_found":
+                    raise HTTPException(status_code=404, detail={"code": exc.code}) from exc
+                if exc.code == "provider_call_failed":
+                    raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
+                raise HTTPException(status_code=422, detail={"code": exc.code}) from exc
+        finally:
+            provider_in_flight.release()
         response.status_code = 201 if result.extraction.created else 200
         return ProviderExtractionResponse(
             extraction_run_id=result.extraction.extraction_run_id,

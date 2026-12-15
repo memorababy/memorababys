@@ -12,9 +12,10 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from threading import Lock
-from typing import Any, Protocol
+from typing import Any, NoReturn, Protocol
 
 from memora.claims import ExtractionPayload, ExtractionResult, store_extraction
 from memora.config import Settings
@@ -47,6 +48,19 @@ class ExtractionProvider(Protocol):
 
     def extract(self, text: str) -> ProviderOutput:
         """Return structured entity/claim proposals for one source episode."""
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("provider JSON must not contain duplicate keys")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> NoReturn:
+    raise ValueError(f"non-standard JSON constant: {value}")
 
 
 class ExtractionProviderError(RuntimeError):
@@ -132,8 +146,12 @@ def _normalise_provider_payload(output: ProviderOutput) -> ExtractionPayload:
         if len(encoded) > _MAX_PROVIDER_OUTPUT_BYTES:
             raise ExtractionProviderError("provider_output_too_large")
         try:
-            decoded = json.loads(raw)
-        except json.JSONDecodeError as exc:
+            decoded = json.loads(
+                raw,
+                object_pairs_hook=_unique_json_object,
+                parse_constant=_reject_json_constant,
+            )
+        except ValueError as exc:
             raise ExtractionProviderError("provider_output_invalid_json") from exc
     elif isinstance(raw, Mapping):
         try:
@@ -168,16 +186,49 @@ def _normalise_provider_payload(output: ProviderOutput) -> ExtractionPayload:
         raise ExtractionProviderError("provider_output_invalid_schema") from exc
 
 
+def _provider_payload(text: str, provider: ExtractionProvider) -> ExtractionPayload:
+    try:
+        output = provider.extract(text)
+    except ExtractionProviderError:
+        raise
+    except Exception as exc:
+        # Do not leak provider exception messages; they may include source text or credentials.
+        raise ExtractionProviderError("provider_call_failed") from exc
+    if not isinstance(output, ProviderOutput):
+        raise ExtractionProviderError("provider_returned_invalid_result")
+    return _normalise_provider_payload(output)
+
+
+def _store_provider_payload(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    episode_id: str,
+    payload: ExtractionPayload,
+) -> ProviderExtractionResult:
+    try:
+        extraction = store_extraction(connection, settings, episode_id, payload)
+    except ValueError as exc:
+        if str(exc) == "episode_not_found":
+            raise ExtractionProviderError("episode_not_found") from exc
+        raise ExtractionProviderError("provider_output_invalid_references") from exc
+    return ProviderExtractionResult(
+        extractor_name=payload.extractor_name,
+        extractor_version=payload.extractor_version,
+        extraction=extraction,
+    )
+
+
 def run_provider_extraction(
     connection: sqlite3.Connection,
     settings: Settings,
     episode_id: str,
     provider: ExtractionProvider,
 ) -> ProviderExtractionResult:
-    """Run one provider without holding a SQLite write transaction during inference.
+    """Run a provider without holding a SQLite write transaction during inference.
 
-    The model sees only the original episode text. The result is validated, then
-    committed by the same store_extraction() routine used by caller-supplied data.
+    This connection-oriented helper is useful for local callers. HTTP integrations
+    should use run_provider_extraction_with_connections so cooldown waits do not
+    hold a database connection or consume a database concurrency slot.
     """
     settings.validate()
     if connection.in_transaction:
@@ -185,30 +236,34 @@ def run_provider_extraction(
     episode = fetch_episode(connection, settings, episode_id)
     if episode is None:
         raise ExtractionProviderError("episode_not_found")
+    payload = _provider_payload(episode.text, provider)
+    return _store_provider_payload(connection, settings, episode_id, payload)
 
-    try:
-        output = provider.extract(episode.text)
-    except ExtractionProviderError:
-        raise
-    except Exception as exc:
-        # Do not leak provider exception messages; they may include source text or credentials.
-        raise ExtractionProviderError("provider_call_failed") from exc
 
-    if not isinstance(output, ProviderOutput):
-        raise ExtractionProviderError("provider_returned_invalid_result")
-    payload = _normalise_provider_payload(output)
-    try:
-        extraction = store_extraction(connection, settings, episode_id, payload)
-    except ValueError as exc:
-        if str(exc) == "episode_not_found":
-            raise ExtractionProviderError("episode_not_found") from exc
-        raise ExtractionProviderError("provider_output_invalid_references") from exc
+def run_provider_extraction_with_connections(
+    connection_factory: Callable[[], AbstractContextManager[sqlite3.Connection]],
+    settings: Settings,
+    episode_id: str,
+    provider: ExtractionProvider,
+) -> ProviderExtractionResult:
+    """Open short-lived DB connections before and after provider inference.
 
-    return ProviderExtractionResult(
-        extractor_name=payload.extractor_name,
-        extractor_version=payload.extractor_version,
-        extraction=extraction,
-    )
+    In particular, provider cooldown sleeps and remote network latency happen
+    with no SQLite handle open, so they cannot consume the API's DB semaphore.
+    """
+    settings.validate()
+    with connection_factory() as read_connection:
+        if read_connection.in_transaction:
+            raise RuntimeError("provider read connection must have no open transaction")
+        episode = fetch_episode(read_connection, settings, episode_id)
+    if episode is None:
+        raise ExtractionProviderError("episode_not_found")
+
+    payload = _provider_payload(episode.text, provider)
+    with connection_factory() as write_connection:
+        if write_connection.in_transaction:
+            raise RuntimeError("provider write connection must have no open transaction")
+        return _store_provider_payload(write_connection, settings, episode_id, payload)
 
 
 class ProviderPool:

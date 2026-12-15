@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 
 import pytest
 
@@ -11,8 +12,11 @@ from memora.extractors import (
     ProviderPool,
     build_extraction_prompt,
     run_provider_extraction,
+    run_provider_extraction_with_connections,
 )
 from memora.ingest import ingest_text
+from memora.startup import initialize
+from memora.storage.db import connect
 
 
 class FakeProvider:
@@ -80,6 +84,8 @@ def test_provider_extraction_validates_and_stores_exact_evidence(database):
         ("not-json", "provider_output_invalid_json"),
         ('{"entities":[]}', "provider_output_invalid_shape"),
         ('{"entities":[],"claims":[],"extra":"no"}', "provider_output_invalid_shape"),
+        ('{"entities":[],"entities":[],"claims":[]}', "provider_output_invalid_json"),
+        ('{"entities":[],"claims":[{"confidence":NaN}]}', "provider_output_invalid_json"),
         ('{"entities":"wrong","claims":[]}', "provider_output_invalid_shape"),
         ({"entities": [{"ref": "bad person"}], "claims": []}, "provider_output_invalid_schema"),
     ],
@@ -188,3 +194,46 @@ def test_provider_accepts_a_valid_json_string_response(database):
     )
     result = run_provider_extraction(database, Settings(), episode.episode_id, provider)
     assert result.extraction.stats["claims_created"] == 1
+
+
+def test_provider_inference_runs_without_open_database_connection(tmp_path):
+    database_path = tmp_path / "provider-connection-lifecycle.sqlite3"
+    settings = Settings(database_path=database_path)
+    initialize(database_path, settings)
+    with connect(database_path, settings) as connection:
+        text = 'Linus said "I eat cakes".'
+        episode = ingest_text(connection, settings, text)
+
+    open_connections = 0
+    factory_calls = 0
+
+    @contextmanager
+    def connection_factory():
+        nonlocal open_connections, factory_calls
+        connection = connect(database_path, settings)
+        open_connections += 1
+        factory_calls += 1
+        try:
+            yield connection
+        finally:
+            connection.close()
+            open_connections -= 1
+
+    class ConnectionAwareProvider:
+        provider_id = "connection-aware"
+
+        def extract(self, source_text: str) -> ProviderOutput:
+            assert open_connections == 0
+            return ProviderOutput(
+                "deepseek.test",
+                "connection-aware-v1",
+                _source_payload(source_text),
+            )
+
+    result = run_provider_extraction_with_connections(
+        connection_factory, settings, episode.episode_id, ConnectionAwareProvider()
+    )
+
+    assert result.extraction.stats["claims_created"] == 1
+    assert factory_calls == 2
+    assert open_connections == 0
