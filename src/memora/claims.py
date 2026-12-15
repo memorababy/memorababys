@@ -214,18 +214,18 @@ def _validity_interval(
         return None
 
     inferred_precision: str
-    if re.fullmatch(r"\\d{4}", value):
+    if re.fullmatch(r"\d{4}", value):
         year = int(value)
         start = datetime(year, 1, 1, tzinfo=UTC)
         end = datetime(year, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
         inferred_precision = "year"
-    elif re.fullmatch(r"\\d{4}-\\d{2}", value):
+    elif re.fullmatch(r"\d{4}-\\d{2}", value):
         year, month = (int(part) for part in value.split("-"))
         last_day = calendar.monthrange(year, month)[1]
         start = datetime(year, month, 1, tzinfo=UTC)
         end = datetime(year, month, last_day, 23, 59, 59, 999999, tzinfo=UTC)
         inferred_precision = "month"
-    elif re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", value):
+    elif re.fullmatch(r"\d{4}-\\d{2}-\\d{2}", value):
         date_value = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
         start = date_value
         end = date_value.replace(hour=23, minute=59, second=59, microsecond=999999)
