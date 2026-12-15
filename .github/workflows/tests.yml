@@ -45,9 +45,13 @@ jobs:
         run: |
           python -m pip uninstall -y memora
           python -m pip install --no-deps dist/memora-*.whl
+          wheel_test_dir="$(mktemp -d "$RUNNER_TEMP/memora-wheel.XXXXXX")"
+          chmod 700 "$wheel_test_dir"
+          export MEMORA_WHEEL_TEST_DIR="$wheel_test_dir"
           cd /tmp
           memora --help
           python - <<'PY'
+          import os
           import sqlite3
           from importlib.resources import files
           from pathlib import Path
@@ -65,7 +69,7 @@ jobs:
           if missing:
               raise SystemExit(f"wheel is missing migrations: {sorted(missing)}")
 
-          database_path = Path("/tmp/memora-wheel-install.sqlite3")
+          database_path = Path(os.environ["MEMORA_WHEEL_TEST_DIR"]) / "memora-wheel-install.sqlite3"
           initialize(database_path, Settings(database_path=database_path))
           with sqlite3.connect(database_path) as connection:
               applied = connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
