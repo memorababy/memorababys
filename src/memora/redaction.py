@@ -746,13 +746,76 @@ def execute_redaction(
         if not report.ok:
             raise RedactionError("post-redaction integrity check failed: " + ",".join(report.problems))
         _commit_write_transaction(connection, savepoint)
-        return RedactionExecution(
-            redaction_id, "completed", expected_plan_sha256,
-            dict(sorted(deleted.items())), dict(sorted(updated.items())), completed_at,
-        )
     except Exception:
         _rollback_write_transaction(connection, savepoint)
         raise
+
+    scrubbed_at = (
+        finalize_redaction_scrub(connection, settings, redaction_id, clock=clock)
+        if savepoint is None
+        else None
+    )
+    return RedactionExecution(
+        redaction_id=redaction_id,
+        status="completed",
+        plan_sha256=expected_plan_sha256,
+        deleted_counts=dict(sorted(deleted.items())),
+        updated_counts=dict(sorted(updated.items())),
+        completed_at=completed_at,
+        scrubbed_at=scrubbed_at,
+        scrub_pending=scrubbed_at is None,
+    )
+
+
+def finalize_redaction_scrub(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    redaction_id: str,
+    *,
+    clock: Clock | None = None,
+) -> str | None:
+    """Checkpoint and truncate the WAL before marking a completed redaction scrubbed.
+
+    Returns the scrub timestamp, or None while an active reader prevents a
+    truncating checkpoint. The operation is safe to retry after readers close.
+    """
+    settings.validate()
+    if connection.in_transaction:
+        raise RedactionError("WAL scrub finalization requires no open transaction")
+    row = connection.execute(
+        "SELECT status, scrubbed_at FROM redactions WHERE id = ? AND namespace = ?",
+        (redaction_id, settings.namespace),
+    ).fetchone()
+    if row is None or str(row["status"]) != "completed":
+        raise RedactionError("only a completed redaction can be scrub-finalized")
+    if row["scrubbed_at"] is not None:
+        return str(row["scrubbed_at"])
+
+    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint is None or int(checkpoint[0]) != 0:
+        return None
+
+    scrubbed_at = utc_timestamp(clock)
+    savepoint = _begin_write_transaction(connection)
+    try:
+        cursor = connection.execute(
+            """UPDATE redactions SET scrubbed_at = ?
+               WHERE id = ? AND namespace = ? AND status = 'completed' AND scrubbed_at IS NULL""",
+            (scrubbed_at, redaction_id, settings.namespace),
+        )
+        if cursor.rowcount != 1:
+            current = connection.execute(
+                "SELECT scrubbed_at FROM redactions WHERE id = ? AND namespace = ?",
+                (redaction_id, settings.namespace),
+            ).fetchone()
+            if current is None or current["scrubbed_at"] is None:
+                raise RedactionError("redaction scrub state changed unexpectedly")
+            scrubbed_at = str(current["scrubbed_at"])
+        _commit_write_transaction(connection, savepoint)
+    except Exception:
+        _rollback_write_transaction(connection, savepoint)
+        raise
+    return scrubbed_at
 
 
 def cancel_redaction(
