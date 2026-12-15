@@ -392,3 +392,22 @@ def test_rrf_accumulates_distinct_channels_and_keeps_best_rank_per_channel():
         "same_as": 0.40,
     }
     assert hops["entity-1"] == 0
+
+
+def test_segment_search_preserves_episode_diversity_under_many_matches(database):
+    settings = Settings()
+    dense_text = ("targettoken " * 12 + "filler " * 6 + "\n") * 500
+    dense_episode = ingest_text(
+        database, settings, dense_text, max_segment_chars=200
+    ).episode_id
+    other_episode_ids = {
+        _add_episode(database, f"targettoken in independent episode {index}")
+        for index in range(40)
+    }
+
+    result = retrieve_text(database, settings, "targettoken", limit=20, max_hops=0)
+
+    returned_ids = {episode.episode_id for episode in result.episodes}
+    assert dense_episode in returned_ids
+    assert len(returned_ids) == 20
+    assert returned_ids & other_episode_ids
