@@ -52,6 +52,8 @@ uvicorn memora.api.app:app --reload
 
 Every memory/data endpoint requires this token in the `X-Memora-API-Key` header. The configured client ID is recorded as the trusted ingest caller; clients cannot spoof it in request JSON. With no API token configured, data routes fail closed with HTTP 503; missing or invalid tokens return HTTP 401. The public `/health` route exposes only database integrity status. API client tokens are separate from redaction operator credentials and are never stored in SQLite or the repository.
 
+All configured API clients in one process have identical full read/write access to that process's configured namespace. Client IDs are provenance labels only; they are not permission scopes or tenant-isolation boundaries. Do not issue these tokens to untrusted clients. Use a separate process and database file for each security boundary; a database backup contains every namespace stored in that file.
+
 The current HTTP routes are:
 
 - `GET /health` — database integrity status.
