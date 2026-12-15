@@ -48,7 +48,12 @@ jobs:
           cd /tmp
           memora --help
           python - <<'PY'
+          import sqlite3
           from importlib.resources import files
+          from pathlib import Path
+
+          from memora.config import Settings
+          from memora.startup import initialize
 
           migration_dir = files("memora").joinpath("storage", "migrations")
           packaged = {item.name for item in migration_dir.iterdir() if item.name.endswith(".sql")}
@@ -59,6 +64,13 @@ jobs:
           missing = expected - packaged
           if missing:
               raise SystemExit(f"wheel is missing migrations: {sorted(missing)}")
+
+          database_path = Path("/tmp/memora-wheel-install.sqlite3")
+          initialize(database_path, Settings(database_path=database_path))
+          with sqlite3.connect(database_path) as connection:
+              applied = connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
+          if applied != len(expected):
+              raise SystemExit(f"wheel applied {applied} migrations, expected {len(expected)}")
           PY
 
   full-benchmark:
