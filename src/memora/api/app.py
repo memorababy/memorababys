@@ -17,7 +17,7 @@ from memora.extractors import (
     run_provider_extraction,
 )
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
-from memora.redaction import RedactionError, execute_redaction, plan_redaction
+from memora.redaction import RedactionError, execute_redaction, finalize_redaction_scrub, plan_redaction
 from memora.retrieve import retrieve_text
 from memora.startup import initialize
 from memora.storage.db import connect
