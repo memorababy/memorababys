@@ -102,13 +102,22 @@ def test_provider_output_is_rejected_with_safe_codes(database, output, code):
     assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
 
 
-def test_provider_errors_do_not_leak_remote_exception_text(database):
+@pytest.mark.parametrize(
+    "remote_error",
+    [
+        RuntimeError("secret-key and private text leaked by remote"),
+        ExtractionProviderError("secret-key and private text leaked by adapter"),
+    ],
+)
+def test_provider_errors_do_not_leak_remote_exception_text(database, remote_error):
     text = "A synthetic source episode."
     episode = ingest_text(database, Settings(), text)
-    provider = FakeProvider(RuntimeError("secret-key and private text leaked by remote"))
+    provider = FakeProvider(remote_error)
     with pytest.raises(ExtractionProviderError) as error:
         run_provider_extraction(database, Settings(), episode.episode_id, provider)
     assert str(error.value) == "provider_call_failed"
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__ is True
     assert "secret-key" not in str(error.value)
 
 
