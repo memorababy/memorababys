@@ -105,6 +105,7 @@ def test_legacy_migration_history_is_backfilled_with_current_checksums(monkeypat
         ) STRICT"""
     )
     sql = "CREATE TABLE checksum_probe (value TEXT);"
+    connection.execute("CREATE TABLE checksum_probe (value TEXT)")
     connection.execute(
         "INSERT INTO schema_migrations(version, name, applied_at) VALUES (1, ?, 'now')",
         ("0001_checksum_probe.sql",),
