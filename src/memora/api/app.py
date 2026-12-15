@@ -25,6 +25,8 @@ from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
 
+MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024
+
 
 class RequestBodyLimitMiddleware:
     """Bound request buffering before authentication and Pydantic validation."""
@@ -54,8 +56,16 @@ class RequestBodyLimitMiddleware:
             await self._reject(send, 503, "request_capacity_exceeded")
             return
         try:
-            headers = {key.lower(): value for key, value in scope.get("headers", [])}
-            raw_length = headers.get(b"content-length")
+            content_lengths = [
+                value for key, value in scope.get("headers", []) if key.lower() == b"content-length"
+            ]
+            transfer_encodings = [
+                value for key, value in scope.get("headers", []) if key.lower() == b"transfer-encoding"
+            ]
+            if len(content_lengths) > 1 or (content_lengths and transfer_encodings):
+                await self._reject(send, 400, "invalid_content_length")
+                return
+            raw_length = content_lengths[0] if content_lengths else None
             if raw_length is not None:
                 try:
                     declared_length = int(raw_length)
@@ -255,7 +265,7 @@ def create_app(
     )
     app.add_middleware(
         RequestBodyLimitMiddleware,
-        max_bytes=5 * 1024 * 1024,
+        max_bytes=MAX_REQUEST_BODY_BYTES,
         max_concurrent=active.max_in_flight * 2,
     )
 
