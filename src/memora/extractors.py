@@ -189,11 +189,10 @@ def _normalise_provider_payload(output: ProviderOutput) -> ExtractionPayload:
 def _provider_payload(text: str, provider: ExtractionProvider) -> ExtractionPayload:
     try:
         output = provider.extract(text)
-    except ExtractionProviderError:
-        raise
-    except Exception as exc:
-        # Do not leak provider exception messages; they may include source text or credentials.
-        raise ExtractionProviderError("provider_call_failed") from exc
+    except Exception:
+        # Do not retain provider exceptions as causes or contexts: SDK errors can
+        # embed prompts, source text, request headers, or credentials in messages.
+        raise ExtractionProviderError("provider_call_failed") from None
     if not isinstance(output, ProviderOutput):
         raise ExtractionProviderError("provider_returned_invalid_result")
     return _normalise_provider_payload(output)
