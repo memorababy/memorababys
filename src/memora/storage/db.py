@@ -6,6 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 from types import TracebackType
+from typing import Literal
 
 from memora.config import Settings
 
@@ -26,11 +27,12 @@ class _ClosingConnection(sqlite3.Connection):
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
         traceback: TracebackType | None,
-    ) -> None:
+    ) -> Literal[False]:
         try:
             super().__exit__(exc_type, exc_value, traceback)
         finally:
             self.close()
+        return False
 
 
 def check_sqlite_capabilities() -> None:
