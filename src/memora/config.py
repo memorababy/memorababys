@@ -42,6 +42,16 @@ class Settings:
     api_access_tokens: tuple[tuple[str, str], ...] = ()
 
     def validate(self) -> None:
+        integer_settings = (
+            ("busy_timeout_ms", self.busy_timeout_ms),
+            ("sqlite_cache_kib", self.sqlite_cache_kib),
+            ("max_in_flight", self.max_in_flight),
+            ("max_text_chars", self.max_text_chars),
+            ("backup_retention_days", self.backup_retention_days),
+        )
+        for name, value in integer_settings:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
         if self.busy_timeout_ms < 0 or self.busy_timeout_ms > 60_000:
             raise ValueError("busy_timeout_ms must be between 0 and 60000")
         if self.sqlite_cache_kib <= 0 or self.sqlite_cache_kib > 256 * 1024:
@@ -56,13 +66,13 @@ class Settings:
             or not 1 <= self.backup_retention_days <= 36_500
         ):
             raise ValueError("backup_retention_days must be between 1 and 36500")
-        if not self.namespace.strip():
-            raise ValueError("namespace must not be blank")
+        if not isinstance(self.namespace, str) or not self.namespace.strip():
+            raise ValueError("namespace must be a non-blank string")
 
         seen_api_clients: set[str] = set()
         seen_api_tokens: set[str] = set()
         for client_id, token in self.api_access_tokens:
-            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", client_id):
+            if not isinstance(client_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", client_id):
                 raise ValueError("API client IDs must be opaque 1-128 character identifiers")
             if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,512}", token):
                 raise ValueError("API access tokens must contain 32-512 URL-safe characters")
@@ -75,9 +85,9 @@ class Settings:
         seen_operators: set[str] = set()
         seen_tokens: set[str] = set()
         for operator, token in self.redaction_operator_tokens:
-            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", operator):
+            if not isinstance(operator, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", operator):
                 raise ValueError("redaction operator IDs must be opaque 1-128 character identifiers")
-            if len(token) < 32:
+            if not isinstance(token, str) or len(token) < 32:
                 raise ValueError("redaction operator tokens must contain at least 32 characters")
             if operator in seen_operators or token in seen_tokens:
                 raise ValueError("redaction operator IDs and tokens must be unique")
