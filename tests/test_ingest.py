@@ -129,6 +129,17 @@ def test_source_and_origin_are_reused_only_by_explicit_references(database):
     assert database.execute("SELECT COUNT(*) FROM origin_decisions").fetchone()[0] == 1
 
 
+def test_ingest_rejects_unpaired_surrogates_before_utf8_operations(database):
+    with pytest.raises(ValueError, match="text must contain valid Unicode text"):
+        ingest_text(database, Settings(), "\ud800")
+    with pytest.raises(ValueError, match="metadata must contain valid UTF-8"):
+        ingest_text(database, Settings(), "Synthetic metadata test.", metadata={"value": "\ud800"})
+    with pytest.raises(ValueError, match="source_name must contain valid Unicode text"):
+        ingest_text(database, Settings(), "Synthetic source test.", source_name="\ud800")
+    with pytest.raises(ValueError, match="idempotency_key must contain valid Unicode text"):
+        ingest_text(database, Settings(), "Synthetic key test.", idempotency_key="\ud800")
+
+
 def test_ingest_rejects_oversized_or_invalid_text(database):
     settings = Settings(max_text_chars=8)
     with pytest.raises(ValueError, match="character limit"):
