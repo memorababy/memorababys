@@ -337,3 +337,59 @@ def test_invalid_top_level_entity_rolls_back_the_full_extraction(database):
     assert placeholder == "queued"
     assert database.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 0
     assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+
+
+def test_reversed_claim_validity_interval_is_rejected(database):
+    text = 'Linus said: "I eat cakes."'
+    episode_id = _episode(database, text)
+    claim = _payload(text)["claims"][0]
+    claim.update(
+        valid_from="2025-01-01",
+        valid_from_precision="day",
+        valid_to="2024-12-31",
+        valid_to_precision="day",
+    )
+
+    result = store_extraction(
+        database, Settings(), episode_id, {**_payload(text), "claims": [claim]}
+    )
+
+    assert result.stats["claims_rejected"] == [
+        {"index": 0, "code": "invalid_validity_time"}
+    ]
+    assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+
+
+def test_coarse_valid_to_precision_covers_its_entire_period(database):
+    text = 'Linus said: "I eat cakes."'
+    episode_id = _episode(database, text)
+    claim = _payload(text)["claims"][0]
+    claim.update(
+        valid_from="2024-02-28",
+        valid_from_precision="day",
+        valid_to="2024-02",
+        valid_to_precision="month",
+    )
+
+    result = store_extraction(
+        database, Settings(), episode_id, {**_payload(text), "claims": [claim]}
+    )
+
+    assert result.stats["claims_created"] == 1
+    assert result.stats["claims_rejected"] == []
+
+
+def test_claim_validity_precision_must_match_value_granularity(database):
+    text = 'Linus said: "I eat cakes."'
+    episode_id = _episode(database, text)
+    claim = _payload(text)["claims"][0]
+    claim.update(valid_from="2024-02", valid_from_precision="day")
+
+    result = store_extraction(
+        database, Settings(), episode_id, {**_payload(text), "claims": [claim]}
+    )
+
+    assert result.stats["claims_rejected"] == [
+        {"index": 0, "code": "invalid_validity_time"}
+    ]
+    assert database.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
