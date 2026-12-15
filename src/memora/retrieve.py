@@ -614,14 +614,22 @@ def retrieve_text(
 
     # Channel 3: entity names and aliases, maintained by migration triggers.
     name_rows = connection.execute(
-        """SELECT f.entity_id
-           FROM entity_names_fts f
-           JOIN entity_names n ON n.rowid = f.rowid
-           JOIN entities e ON e.id = n.entity_id
-           JOIN episodes name_episode ON name_episode.id = n.episode_id
-           WHERE entity_names_fts MATCH ? AND f.namespace = ? AND e.namespace = ?
-             AND name_episode.namespace = ? AND name_episode.redaction_id IS NULL
-           ORDER BY bm25(entity_names_fts), f.rowid
+        """WITH ranked_entity_names AS (
+               SELECT f.entity_id, f.rank AS relevance,
+                      ROW_NUMBER() OVER (
+                          PARTITION BY f.entity_id ORDER BY f.rank, f.rowid
+                      ) AS entity_name_rank
+               FROM entity_names_fts f
+               JOIN entity_names n ON n.rowid = f.rowid
+               JOIN entities e ON e.id = n.entity_id
+               JOIN episodes name_episode ON name_episode.id = n.episode_id
+               WHERE entity_names_fts MATCH ? AND f.namespace = ? AND e.namespace = ?
+                 AND name_episode.namespace = ? AND name_episode.redaction_id IS NULL
+           )
+           SELECT entity_id
+           FROM ranked_entity_names
+           WHERE entity_name_rank = 1
+           ORDER BY relevance, entity_id
            LIMIT ?""",
         (fts_expression, settings.namespace, settings.namespace, settings.namespace, candidate_limit),
     ).fetchall()
