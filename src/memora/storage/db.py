@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from pathlib import Path
+from types import TracebackType
 
 from memora.config import Settings
 
@@ -15,6 +16,21 @@ _PRIVATE_DIRECTORY_MODE = 0o700
 
 class DatabaseCapabilityError(RuntimeError):
     """Raised when the Python SQLite build lacks a required capability."""
+
+
+class _ClosingConnection(sqlite3.Connection):
+    """Give ``with connect(...)`` deterministic close semantics."""
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        try:
+            super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
 
 
 def check_sqlite_capabilities() -> None:
@@ -99,6 +115,7 @@ def connect(database_path: str | Path, settings: Settings | None = None) -> sqli
         ":memory:" if is_memory else str(path),
         timeout=active.busy_timeout_ms / 1000,
         isolation_level=None,
+        factory=_ClosingConnection,
     )
     try:
         connection.row_factory = sqlite3.Row
