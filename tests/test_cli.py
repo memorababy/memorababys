@@ -8,6 +8,11 @@ from pathlib import Path
 import pytest
 
 from memora.cli import main
+from memora.config import Settings
+from memora.ingest import ingest_text
+from memora.redaction import execute_redaction, plan_redaction
+from memora.startup import initialize
+from memora.storage.db import connect
 
 
 def test_cli_init_then_check_uses_requested_database(tmp_path, monkeypatch, capsys):
