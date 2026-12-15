@@ -157,6 +157,129 @@ def test_bounded_graph_expansion_finds_related_claim_and_preserves_evidence(data
     assert check_database(database).ok
 
 
+def test_per_entity_same_as_expansion_reports_truncation(database):
+    text = "A synthetic note mentions Hub."
+    episode_id = _add_episode(database, text)
+    entities = [{
+        "ref": "hub", "entity_type": "organisation", "name": "Hub",
+        "mentions": [{"start_char": text.index("Hub"), "end_char": text.index("Hub") + 3}],
+    }]
+    entities.extend(
+        {"ref": f"alias-{index}", "entity_type": "organisation", "name": f"Alias {index}"}
+        for index in range(101)
+    )
+    store_extraction(database, Settings(), episode_id, {
+        "extractor_name": "retrieval-same-as-truncation-fixture",
+        "extractor_version": "1",
+        "entities": entities,
+        "claims": [],
+    })
+    hub_id = str(database.execute("SELECT entity_id FROM entity_names WHERE name = 'Hub'").fetchone()[0])
+    alias_ids = [
+        str(row[0]) for row in database.execute(
+            "SELECT entity_id FROM entity_names WHERE name LIKE 'Alias %' ORDER BY name"
+        ).fetchall()
+    ]
+    assert len(alias_ids) == 101
+    for index, alias_id in enumerate(alias_ids):
+        database.execute(
+            """INSERT INTO entity_links (id, entity_a, entity_b, kind, decided_by, created_at)
+               VALUES (?, ?, ?, 'same_as', 'synthetic-test', '2026-01-01T00:00:00Z')""",
+            (f"same-as-truncation-{index}", hub_id, alias_id),
+        )
+
+    result = retrieve_text(database, Settings(), "synthetic", max_hops=1)
+
+    assert result.expansion_truncated is True
+    assert any(entity.name == "Hub" for entity in result.entities)
+
+
+def test_per_entity_claim_expansion_reports_truncation(database):
+    text = "The archive note mentions Hub as its owner."
+    episode_id = _add_episode(database, text)
+    payload = {
+        "extractor_name": "retrieval-truncation-fixture",
+        "extractor_version": "1",
+        "entities": [{
+            "ref": "hub", "entity_type": "organisation", "name": "Hub",
+            "mentions": [{"start_char": text.index("Hub"), "end_char": text.index("Hub") + 3}],
+        }],
+        "claims": [
+            {
+                "subject_ref": "hub",
+                "predicate_id": "has_attribute",
+                "object_value": f"fact-{index}",
+                "evidence": [{
+                    "start_char": 0,
+                    "end_char": len(text),
+                    "quote": text,
+                    "mode": "stated",
+                    "extraction_confidence": 0.9,
+                    "attributions": [{"entity_ref": "hub", "act": "said"}],
+                }],
+            }
+            for index in range(41)
+        ],
+    }
+    store_extraction(database, Settings(), episode_id, payload)
+
+    result = retrieve_text(database, Settings(), "archive", max_hops=1, limit=50)
+
+    assert result.expansion_truncated is True
+    assert len(result.claims) == 40
+
+
+def test_per_claim_link_expansion_reports_truncation(database):
+    text = "The archive note mentions Hub as its owner."
+    episode_id = _add_episode(database, text)
+    entities = [{
+        "ref": "hub", "entity_type": "organisation", "name": "Hub",
+        "mentions": [{"start_char": text.index("Hub"), "end_char": text.index("Hub") + 3}],
+    }]
+    entities.extend(
+        {"ref": f"alias-{index}", "entity_type": "person", "name": f"Alias {index}"}
+        for index in range(41)
+    )
+    claims = []
+    for index in range(42):
+        ref = "hub" if index == 0 else f"alias-{index - 1}"
+        claims.append({
+            "subject_ref": ref,
+            "predicate_id": "has_attribute",
+            "object_value": f"fact-{index}",
+            "evidence": [{
+                "start_char": 0,
+                "end_char": len(text),
+                "quote": text,
+                "mode": "stated",
+                "extraction_confidence": 0.9,
+                "attributions": [{"entity_ref": ref, "act": "said"}],
+            }],
+        })
+    store_extraction(database, Settings(), episode_id, {
+        "extractor_name": "retrieval-claim-link-truncation-fixture",
+        "extractor_version": "1",
+        "entities": entities,
+        "claims": claims,
+    })
+    claim_ids = {
+        str(row["object_literal_json"]): str(row["id"])
+        for row in database.execute("SELECT id, object_literal_json FROM claims").fetchall()
+    }
+    primary_claim = claim_ids['"fact-0"']
+    for index in range(1, 42):
+        database.execute(
+            """INSERT INTO claim_links (id, from_claim_id, to_claim_id, kind, basis, created_at)
+               VALUES (?, ?, ?, 'derived_from', 'synthetic truncation test', '2026-01-01T00:00:00Z')""",
+            (f"claim-link-truncation-{index}", primary_claim, claim_ids[f'"fact-{index}"']),
+        )
+
+    result = retrieve_text(database, Settings(), "fact-0", max_hops=1, limit=50)
+
+    assert result.expansion_truncated is True
+    assert any(claim.claim_id == primary_claim for claim in result.claims)
+
+
 def test_time_filter_excludes_unknown_and_out_of_window_evidence(database):
     _, second_episode, _, located_in_id = _store_work_graph(database)
     unknown_episode = _add_episode(database, "A Linus note with unknown date.")
