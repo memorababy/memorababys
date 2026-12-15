@@ -7,7 +7,7 @@ import pytest
 from memora.claims import store_extraction
 from memora.config import Settings
 from memora.ingest import ingest_text
-from memora.retrieve import retrieve_text
+from memora.retrieve import _add_candidate, retrieve_text
 from memora.storage.integrity import check_database
 
 
@@ -372,3 +372,23 @@ def test_entity_name_fts_index_is_kept_in_sync(database):
     result = retrieve_text(database, Settings(), "Linus")
     assert any(entity.name == "Linus" for entity in result.entities)
     assert check_database(database).ok
+
+
+def test_rrf_accumulates_distinct_channels_and_keeps_best_rank_per_channel():
+    scores: dict[str, float] = {}
+    channels: dict[str, dict[str, float]] = {}
+    hops: dict[str, int] = {}
+
+    _add_candidate(scores, channels, hops, "entity-1", 0.10, "name_fts", 0)
+    _add_candidate(scores, channels, hops, "entity-1", 0.20, "name_fts", 1)
+    _add_candidate(scores, channels, hops, "entity-1", 0.30, "claim_endpoint", 2)
+    _add_candidate(scores, channels, hops, "entity-1", 0.25, "claim_endpoint", 1)
+    _add_candidate(scores, channels, hops, "entity-1", 0.40, "same_as", 2)
+
+    assert scores["entity-1"] == pytest.approx(0.90)
+    assert channels["entity-1"] == {
+        "name_fts": 0.20,
+        "claim_endpoint": 0.30,
+        "same_as": 0.40,
+    }
+    assert hops["entity-1"] == 0

@@ -161,26 +161,23 @@ def _rrf(rank: int) -> float:
     return 1.0 / (_RRF_K + rank)
 
 
-def _append_channel(
-    channels: dict[str, set[str]],
-    item_id: str,
-    channel: str,
-) -> None:
-    channels.setdefault(item_id, set()).add(channel)
-
-
 def _add_candidate(
     scores: dict[str, float],
-    channels: dict[str, set[str]],
+    channels: dict[str, dict[str, float]],
     hops: dict[str, int],
     item_id: str,
     score: float,
     channel: str,
     graph_hops: int,
 ) -> None:
-    current = scores.get(item_id)
-    scores[item_id] = score if current is None else max(current, score)
-    _append_channel(channels, item_id, channel)
+    channel_scores = channels.setdefault(item_id, {})
+    previous_score = channel_scores.get(channel)
+    if previous_score is None:
+        channel_scores[channel] = score
+        scores[item_id] = scores.get(item_id, 0.0) + score
+    elif score > previous_score:
+        channel_scores[channel] = score
+        scores[item_id] += score - previous_score
     previous_hops = hops.get(item_id)
     hops[item_id] = graph_hops if previous_hops is None else min(previous_hops, graph_hops)
 
@@ -308,7 +305,7 @@ def _load_entity_matches(
     connection: sqlite3.Connection,
     settings: Settings,
     scores: dict[str, float],
-    channels: dict[str, set[str]],
+    channels: dict[str, dict[str, float]],
     hops: dict[str, int],
     limit: int,
 ) -> tuple[EntityMatch, ...]:
@@ -332,7 +329,7 @@ def _load_entity_matches(
             name=found[entity_id][1],
             entity_type=found[entity_id][0],
             retrieval_score=scores[entity_id],
-            rank_sources=tuple(sorted(channels.get(entity_id, set()))),
+            rank_sources=tuple(sorted(channels.get(entity_id, {}))),
             graph_hops=hops.get(entity_id, 0),
         )
         for entity_id in entity_ids
@@ -345,7 +342,7 @@ def _load_claim_matches(
     connection: sqlite3.Connection,
     settings: Settings,
     claim_scores: dict[str, float],
-    claim_channels: dict[str, set[str]],
+    claim_channels: dict[str, dict[str, float]],
     claim_hops: dict[str, int],
     limit: int,
     after: str | None,
@@ -490,7 +487,7 @@ def _load_claim_matches(
             ClaimMatch(
                 claim_id=claim_id,
                 retrieval_score=claim_scores[claim_id],
-                rank_sources=tuple(sorted(claim_channels.get(claim_id, set()))),
+                rank_sources=tuple(sorted(claim_channels.get(claim_id, {}))),
                 graph_hops=claim_hops.get(claim_id, 0),
                 subject_id=str(row["subject_id"]),
                 subject_name=str(row["subject_name"]) if row["subject_name"] is not None else None,
@@ -558,7 +555,7 @@ def retrieve_text(
     ).fetchall()
 
     episode_scores: dict[str, float] = {}
-    episode_channels: dict[str, set[str]] = {}
+    episode_channels: dict[str, dict[str, float]] = {}
     episode_hops: dict[str, int] = {}
     episode_segments: dict[str, list[SegmentMatch]] = {}
     next_episode_rank = 0
@@ -569,7 +566,7 @@ def retrieve_text(
         if episode_id not in episode_scores:
             next_episode_rank += 1
             episode_scores[episode_id] = _rrf(next_episode_rank)
-            episode_channels[episode_id] = {"segments_fts"}
+            episode_channels[episode_id] = {"segments_fts": episode_scores[episode_id]}
             episode_hops[episode_id] = 0
             episode_segments[episode_id] = []
         if len(episode_segments[episode_id]) < _MAX_SEGMENTS_PER_EPISODE:
@@ -593,7 +590,7 @@ def retrieve_text(
         (fts_expression, settings.namespace, settings.namespace, candidate_limit),
     ).fetchall()
     claim_scores: dict[str, float] = {}
-    claim_channels: dict[str, set[str]] = {}
+    claim_channels: dict[str, dict[str, float]] = {}
     claim_hops: dict[str, int] = {}
     direct_claim_ids: list[str] = []
     for rank, row in enumerate(direct_claim_rows, start=1):
@@ -617,7 +614,7 @@ def retrieve_text(
         (fts_expression, settings.namespace, settings.namespace, settings.namespace, candidate_limit),
     ).fetchall()
     entity_scores: dict[str, float] = {}
-    entity_channels: dict[str, set[str]] = {}
+    entity_channels: dict[str, dict[str, float]] = {}
     entity_hops: dict[str, int] = {}
     for rank, row in enumerate(name_rows, start=1):
         entity_id = str(row["entity_id"])
@@ -801,7 +798,7 @@ def retrieve_text(
             EpisodeMatch(
                 episode_id=episode_id,
                 retrieval_score=episode_scores[episode_id],
-                rank_sources=tuple(sorted(episode_channels.get(episode_id, set()))),
+                rank_sources=tuple(sorted(episode_channels.get(episode_id, {}))),
                 graph_hops=episode_hops.get(episode_id, 0),
                 occurred_at=str(row["occurred_at"]) if row["occurred_at"] is not None else None,
                 ingested_at=str(row["ingested_at"]),
