@@ -8,6 +8,16 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("JSON objects must not contain duplicate keys")
+        result[key] = value
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +50,8 @@ class Settings:
             raise ValueError("max_in_flight must be between 1 and 4")
         if self.max_text_chars < 1 or self.max_text_chars > 100_000:
             raise ValueError("max_text_chars must be between 1 and 100000")
-        if self.backup_retention_days < 1:
-            raise ValueError("backup_retention_days must be positive")
+        if not 1 <= self.backup_retention_days <= 36_500:
+            raise ValueError("backup_retention_days must be between 1 and 36500")
         if not self.namespace.strip():
             raise ValueError("namespace must not be blank")
 
@@ -50,8 +60,8 @@ class Settings:
         for client_id, token in self.api_access_tokens:
             if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", client_id):
                 raise ValueError("API client IDs must be opaque 1-128 character identifiers")
-            if not isinstance(token, str) or not 32 <= len(token) <= 512:
-                raise ValueError("API access tokens must contain between 32 and 512 characters")
+            if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,512}", token):
+                raise ValueError("API access tokens must contain 32-512 URL-safe characters")
             if client_id in seen_api_clients or token in seen_api_tokens:
                 raise ValueError("API client IDs and tokens must be unique")
             seen_api_clients.add(client_id)
@@ -69,20 +79,30 @@ class Settings:
                 raise ValueError("redaction operator IDs and tokens must be unique")
             seen_operators.add(operator)
             seen_tokens.add(token)
+        if seen_api_tokens.intersection(seen_tokens):
+            raise ValueError("API and redaction credentials must use different secrets")
 
     def client_for_api_token(self, token: str) -> str | None:
         """Resolve a trusted API client identity using constant-time comparisons."""
+        try:
+            candidate = token.encode("ascii")
+        except UnicodeEncodeError:
+            return None
         matched_client: str | None = None
         for client_id, configured_token in self.api_access_tokens:
-            if hmac.compare_digest(token, configured_token):
+            if hmac.compare_digest(candidate, configured_token.encode("ascii")):
                 matched_client = client_id
         return matched_client
 
     def operator_for_redaction_token(self, token: str) -> str | None:
         """Return the trusted operator ID for a configured token, if any."""
+        try:
+            candidate = token.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
         matched_operator: str | None = None
         for operator, configured_token in self.redaction_operator_tokens:
-            if hmac.compare_digest(token, configured_token):
+            if hmac.compare_digest(candidate, configured_token.encode("utf-8")):
                 matched_operator = operator
         return matched_operator
 
@@ -92,9 +112,9 @@ class Settings:
         db_value = os.getenv("MEMORA_DATABASE", "data/memora.sqlite3")
         raw_tokens = os.getenv("MEMORA_REDACTION_OPERATOR_TOKENS", "{}")
         try:
-            parsed_tokens = json.loads(raw_tokens)
-        except json.JSONDecodeError as exc:
-            raise ValueError("MEMORA_REDACTION_OPERATOR_TOKENS must be a JSON object") from exc
+            parsed_tokens = json.loads(raw_tokens, object_pairs_hook=_unique_json_object)
+        except ValueError as exc:
+            raise ValueError("MEMORA_REDACTION_OPERATOR_TOKENS must be a JSON object with unique keys") from exc
         if not isinstance(parsed_tokens, dict):
             raise ValueError("MEMORA_REDACTION_OPERATOR_TOKENS must be a JSON object")
 
@@ -106,9 +126,9 @@ class Settings:
 
         raw_api_tokens = os.getenv("MEMORA_API_ACCESS_TOKENS", "{}")
         try:
-            parsed_api_tokens = json.loads(raw_api_tokens)
-        except json.JSONDecodeError as exc:
-            raise ValueError("MEMORA_API_ACCESS_TOKENS must be a JSON object") from exc
+            parsed_api_tokens = json.loads(raw_api_tokens, object_pairs_hook=_unique_json_object)
+        except ValueError as exc:
+            raise ValueError("MEMORA_API_ACCESS_TOKENS must be a JSON object with unique keys") from exc
         if not isinstance(parsed_api_tokens, dict) or any(
             not isinstance(client_id, str) or not isinstance(token, str)
             for client_id, token in parsed_api_tokens.items()

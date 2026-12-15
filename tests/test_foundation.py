@@ -80,6 +80,7 @@ def test_settings_require_two_unique_long_redaction_credentials():
 
 
 def test_settings_load_redaction_credentials_from_environment(monkeypatch):
+    monkeypatch.setenv("MEMORA_API_ACCESS_TOKENS", "{}")
     monkeypatch.setenv(
         "MEMORA_REDACTION_OPERATOR_TOKENS",
         '{"operator-a":"' + "a" * 40 + '","operator-b":"' + "b" * 40 + '"}',
@@ -290,7 +291,7 @@ def test_settings_enforce_memory_and_text_caps():
 
 
 def test_api_access_tokens_require_unique_long_secrets():
-    with pytest.raises(ValueError, match="between 32 and 512"):
+    with pytest.raises(ValueError, match="URL-safe"):
         Settings(api_access_tokens=(("client-a", "short"),)).validate()
     with pytest.raises(ValueError, match="unique"):
         Settings(api_access_tokens=(("client-a", "a" * 40), ("client-b", "a" * 40))).validate()
@@ -376,3 +377,43 @@ def test_connection_context_manager_closes_after_exception(tmp_path):
 
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
         connection.execute("SELECT 1")
+
+
+def test_settings_reject_duplicate_credential_json_keys(monkeypatch):
+    monkeypatch.setenv(
+        "MEMORA_API_ACCESS_TOKENS",
+        '{"client-a":"' + "a" * 40 + '","client-a":"' + "b" * 40 + '"}',
+    )
+    with pytest.raises(ValueError, match="unique keys"):
+        Settings.from_env()
+
+    monkeypatch.setenv(
+        "MEMORA_REDACTION_OPERATOR_TOKENS",
+        '{"operator-a":"' + "a" * 40 + '","operator-a":"' + "b" * 40 + '"}',
+    )
+    with pytest.raises(ValueError, match="unique keys"):
+        Settings.from_env()
+
+
+def test_api_and_redaction_credentials_cannot_share_secrets():
+    shared = "s" * 40
+    settings = Settings(
+        api_access_tokens=(("api-client", shared),),
+        redaction_operator_tokens=(("operator-a", shared), ("operator-b", "r" * 40)),
+    )
+    with pytest.raises(ValueError, match="different secrets"):
+        settings.validate()
+
+
+def test_api_and_operator_token_comparison_handles_non_ascii_input():
+    settings = Settings(
+        api_access_tokens=(("api-client", "a" * 40),),
+        redaction_operator_tokens=(("operator-a", "r" * 40), ("operator-b", "b" * 40)),
+    )
+    assert settings.client_for_api_token("é" * 40) is None
+    assert settings.operator_for_redaction_token("é" * 40) is None
+
+
+def test_backup_retention_days_have_a_bounded_range():
+    with pytest.raises(ValueError, match="between 1 and 36500"):
+        Settings(backup_retention_days=36_501).validate()
