@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from memora.claims import store_extraction
+import pytest
+from pydantic import ValidationError
+
+from memora.claims import EvidenceInput, MentionInput, store_extraction
 from memora.config import Settings
 from memora.ingest import ingest_text
 from memora.storage.integrity import check_database
@@ -39,6 +42,50 @@ def _payload(text: str, *, identifier: bool = False, quote: str = "I eat cakes")
 def _episode(database, text: str = 'Linus said: "I eat cakes."', namespace: str = "default"):
     result = ingest_text(database, Settings(namespace=namespace), text)
     return result.episode_id
+
+
+@pytest.mark.parametrize(
+    ("model", "payload"),
+    [
+        (MentionInput, {"start_char": True, "end_char": 5}),
+        (MentionInput, {"start_char": 0, "end_char": True}),
+        (MentionInput, {"start_char": 0, "end_char": 5, "confidence": True}),
+        (EvidenceInput, {
+            "start_char": True, "end_char": 5, "quote": "text", "mode": "stated",
+            "extraction_confidence": 0.9, "attributions": [{"entity_ref": "speaker", "act": "said"}],
+        }),
+        (EvidenceInput, {
+            "start_char": 0, "end_char": True, "quote": "text", "mode": "stated",
+            "extraction_confidence": 0.9, "attributions": [{"entity_ref": "speaker", "act": "said"}],
+        }),
+        (EvidenceInput, {
+            "start_char": 0, "end_char": 4, "quote": "text", "mode": "stated",
+            "extraction_confidence": True, "attributions": [{"entity_ref": "speaker", "act": "said"}],
+        }),
+        (EvidenceInput, {
+            "start_char": 0, "end_char": 4, "quote": "text", "mode": "stated",
+            "extraction_confidence": 0.9, "hedged": 1,
+            "attributions": [{"entity_ref": "speaker", "act": "said"}],
+        }),
+    ],
+)
+def test_claim_span_and_confidence_fields_reject_booleans(model, payload):
+    with pytest.raises(ValidationError):
+        model.model_validate(payload)
+
+
+def test_claim_confidence_accepts_integer_numbers_but_not_booleans():
+    mention = MentionInput.model_validate({"start_char": 0, "end_char": 5, "confidence": 1})
+    evidence = EvidenceInput.model_validate({
+        "start_char": 0,
+        "end_char": 4,
+        "quote": "text",
+        "mode": "stated",
+        "extraction_confidence": 1,
+        "attributions": [{"entity_ref": "speaker", "act": "said"}],
+    })
+    assert mention.confidence == 1.0
+    assert evidence.extraction_confidence == 1.0
 
 
 def test_store_claims_entities_mentions_evidence_and_attribution(database):

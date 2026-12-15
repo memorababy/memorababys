@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from memora.clock import Clock, utc_timestamp
 from memora.config import Settings
@@ -43,9 +43,16 @@ class IdentifierInput(InputModel):
 
 
 class MentionInput(InputModel):
-    start_char: int = Field(ge=0)
-    end_char: int = Field(gt=0)
+    start_char: int = Field(ge=0, strict=True)
+    end_char: int = Field(gt=0, strict=True)
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def reject_boolean_confidence(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("confidence must be numeric, not boolean")
+        return value
 
 
 class EntityInput(InputModel):
@@ -71,14 +78,21 @@ class AttributionInput(InputModel):
 
 
 class EvidenceInput(InputModel):
-    start_char: int = Field(ge=0)
-    end_char: int = Field(gt=0)
+    start_char: int = Field(ge=0, strict=True)
+    end_char: int = Field(gt=0, strict=True)
     quote: str = Field(min_length=1, max_length=4_096)
     mode: Literal["stated", "reported", "believed", "hypothetical", "inferred"]
-    hedged: bool = False
+    hedged: bool = Field(default=False, strict=True)
     extraction_confidence: float = Field(ge=0.0, le=1.0)
     time_notes: dict[str, Any] | None = None
     attributions: list[AttributionInput] = Field(min_length=1, max_length=4)
+
+    @field_validator("extraction_confidence", mode="before")
+    @classmethod
+    def reject_boolean_extraction_confidence(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("extraction_confidence must be numeric, not boolean")
+        return value
 
     @model_validator(mode="after")
     def valid_attribution_chain(self) -> EvidenceInput:
