@@ -250,7 +250,7 @@ def _expand_same_as(
     connection: sqlite3.Connection,
     settings: Settings,
     entity_id: str,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], bool]:
     rows = connection.execute(
         """SELECT CASE WHEN link.entity_a = ? THEN link.entity_b ELSE link.entity_a END AS other_id
            FROM entity_links link
@@ -260,33 +260,39 @@ def _expand_same_as(
              AND (link.entity_a = ? OR link.entity_b = ?)
              AND left_entity.namespace = ? AND right_entity.namespace = ?
            ORDER BY link.created_at DESC, link.id DESC
-           LIMIT 100""",
-        (entity_id, entity_id, entity_id, settings.namespace, settings.namespace),
+           LIMIT ?""",
+        (entity_id, entity_id, entity_id, settings.namespace, settings.namespace, _MAX_EXPANDED_ENTITIES + 1),
     ).fetchall()
-    return tuple(str(row["other_id"]) for row in rows)
+    return (
+        tuple(str(row["other_id"]) for row in rows[:_MAX_EXPANDED_ENTITIES]),
+        len(rows) > _MAX_EXPANDED_ENTITIES,
+    )
 
 
 def _expand_entity_claims(
     connection: sqlite3.Connection,
     settings: Settings,
     entity_id: str,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], bool]:
     rows = connection.execute(
         """SELECT id
            FROM claims
            WHERE namespace = ? AND (subject_id = ? OR object_entity_id = ?)
            ORDER BY created_at DESC, id DESC
            LIMIT ?""",
-        (settings.namespace, entity_id, entity_id, _MAX_CLAIMS_PER_ENTITY),
+        (settings.namespace, entity_id, entity_id, _MAX_CLAIMS_PER_ENTITY + 1),
     ).fetchall()
-    return tuple(str(row["id"]) for row in rows)
+    return (
+        tuple(str(row["id"]) for row in rows[:_MAX_CLAIMS_PER_ENTITY]),
+        len(rows) > _MAX_CLAIMS_PER_ENTITY,
+    )
 
 
 def _expand_claim_links(
     connection: sqlite3.Connection,
     settings: Settings,
     claim_id: str,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], bool]:
     rows = connection.execute(
         """SELECT CASE WHEN link.from_claim_id = ? THEN link.to_claim_id ELSE link.from_claim_id END AS other_id
            FROM claim_links link
@@ -296,9 +302,12 @@ def _expand_claim_links(
              AND from_claim.namespace = ? AND to_claim.namespace = ?
            ORDER BY link.created_at DESC, link.id DESC
            LIMIT ?""",
-        (claim_id, claim_id, claim_id, settings.namespace, settings.namespace, _MAX_LINKS_PER_CLAIM),
+        (claim_id, claim_id, claim_id, settings.namespace, settings.namespace, _MAX_LINKS_PER_CLAIM + 1),
     ).fetchall()
-    return tuple(str(row["other_id"]) for row in rows)
+    return (
+        tuple(str(row["other_id"]) for row in rows[:_MAX_LINKS_PER_CLAIM]),
+        len(rows) > _MAX_LINKS_PER_CLAIM,
+    )
 
 
 def _load_entity_matches(
@@ -661,7 +670,11 @@ def retrieve_text(
     frontier_claims = set(sorted(direct_claim_ids, key=lambda item: (-claim_scores[item], item))[:_MAX_EXPANDED_CLAIMS])
     visited_entities = set(frontier_entities)
     visited_claims = set(frontier_claims)
-    expansion_truncated = len(entity_scores) > _MAX_EXPANDED_ENTITIES
+    expansion_truncated = (
+        len(entity_scores) > _MAX_EXPANDED_ENTITIES
+        or len(direct_claim_ids) > _MAX_EXPANDED_CLAIMS
+    )
+    capacity_exhausted = False
 
     for hop in range(1, max_hops + 1):
         next_entities: set[str] = set()
@@ -669,11 +682,14 @@ def retrieve_text(
 
         for entity_id in sorted(frontier_entities):
             base_score = entity_scores.get(entity_id, 0.0)
-            for linked_entity_id in _expand_same_as(connection, settings, entity_id):
+            linked_entities, entity_links_truncated = _expand_same_as(connection, settings, entity_id)
+            expansion_truncated = expansion_truncated or entity_links_truncated
+            for linked_entity_id in linked_entities:
                 if linked_entity_id in visited_entities:
                     continue
                 if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
                     expansion_truncated = True
+                    capacity_exhausted = True
                     break
                 visited_entities.add(linked_entity_id)
                 next_entities.add(linked_entity_id)
@@ -681,11 +697,14 @@ def retrieve_text(
                     entity_scores, entity_channels, entity_hops,
                     linked_entity_id, base_score * (0.55**hop), "explicit_same_as", hop,
                 )
-            for linked_claim_id in _expand_entity_claims(connection, settings, entity_id):
+            linked_claims, entity_claims_truncated = _expand_entity_claims(connection, settings, entity_id)
+            expansion_truncated = expansion_truncated or entity_claims_truncated
+            for linked_claim_id in linked_claims:
                 if linked_claim_id in visited_claims:
                     continue
                 if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
                     expansion_truncated = True
+                    capacity_exhausted = True
                     break
                 visited_claims.add(linked_claim_id)
                 next_claims.add(linked_claim_id)
@@ -693,16 +712,19 @@ def retrieve_text(
                     claim_scores, claim_channels, claim_hops,
                     linked_claim_id, base_score * (0.60**hop), "entity_claim_expansion", hop,
                 )
-            if expansion_truncated:
+            if capacity_exhausted:
                 break
 
         for claim_id in sorted(frontier_claims):
             base_score = claim_scores.get(claim_id, 0.0)
-            for linked_claim_id in _expand_claim_links(connection, settings, claim_id):
+            linked_claims, claim_links_truncated = _expand_claim_links(connection, settings, claim_id)
+            expansion_truncated = expansion_truncated or claim_links_truncated
+            for linked_claim_id in linked_claims:
                 if linked_claim_id in visited_claims:
                     continue
                 if len(visited_claims) >= _MAX_EXPANDED_CLAIMS:
                     expansion_truncated = True
+                    capacity_exhausted = True
                     break
                 visited_claims.add(linked_claim_id)
                 next_claims.add(linked_claim_id)
@@ -710,7 +732,7 @@ def retrieve_text(
                     claim_scores, claim_channels, claim_hops,
                     linked_claim_id, base_score * (0.60**hop), "explicit_claim_link", hop,
                 )
-            if expansion_truncated:
+            if capacity_exhausted:
                 break
 
         # Endpoints of newly discovered claims become the next BFS frontier.
@@ -721,6 +743,7 @@ def retrieve_text(
                     continue
                 if len(visited_entities) >= _MAX_EXPANDED_ENTITIES:
                     expansion_truncated = True
+                    capacity_exhausted = True
                     break
                 visited_entities.add(entity_id)
                 next_entities.add(entity_id)
@@ -732,7 +755,7 @@ def retrieve_text(
                     entity_scores, entity_channels, entity_hops,
                     entity_id, source_claim_score * 0.75, "expanded_claim_endpoint", hop,
                 )
-            if expansion_truncated:
+            if capacity_exhausted:
                 break
 
         frontier_entities = next_entities
