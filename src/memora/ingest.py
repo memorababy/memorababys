@@ -85,6 +85,13 @@ def split_text(text: str, max_chars: int = 1_200) -> tuple[TextSegment, ...]:
     return tuple(segments)
 
 
+def _require_utf8(value: str, field_name: str) -> None:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{field_name} must contain valid Unicode text") from None
+
+
 def _canonical_json(value: Mapping[str, Any]) -> str:
     if not isinstance(value, Mapping) or any(not isinstance(key, str) for key in value):
         raise ValueError("metadata must be a JSON object with string keys")
@@ -96,9 +103,10 @@ def _canonical_json(value: Mapping[str, Any]) -> str:
             separators=(",", ":"),
             allow_nan=False,
         )
-    except (TypeError, ValueError) as exc:
-        raise ValueError("metadata must contain JSON-compatible values") from exc
-    if len(encoded.encode("utf-8")) > 64 * 1024:
+        encoded_bytes = encoded.encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise ValueError("metadata must contain valid UTF-8 JSON-compatible values") from None
+    if len(encoded_bytes) > 64 * 1024:
         raise ValueError("metadata exceeds the 64 KiB limit")
     return encoded
 
@@ -160,6 +168,7 @@ def ingest_text(
         raise ValueError("text must contain at least one non-whitespace character")
     if "\x00" in text:
         raise ValueError("text must not contain a NUL character")
+    _require_utf8(text, "text")
     if len(text) > settings.max_text_chars:
         raise ValueError("text exceeds the configured character limit")
     if not isinstance(source_kind, str) or not _SOURCE_KIND.fullmatch(source_kind):
@@ -168,6 +177,7 @@ def ingest_text(
         raise ValueError("source_reliability is not supported")
     if not isinstance(caller_id, str) or not caller_id.strip() or len(caller_id) > 128:
         raise ValueError("caller_id must contain 1 to 128 characters")
+    _require_utf8(caller_id, "caller_id")
     for name, value in (
         ("source_external_ref", source_external_ref),
         ("source_name", source_name),
@@ -177,6 +187,7 @@ def ingest_text(
         if value is not None:
             if not isinstance(value, str):
                 raise ValueError(f"{name} must be text")
+            _require_utf8(value, name)
             if len(value) > 512:
                 raise ValueError(f"{name} is too long")
             if name in {"source_external_ref", "source_name", "origin_external_ref"} and not value.strip():
@@ -184,6 +195,7 @@ def ingest_text(
     if idempotency_key is not None:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 256:
             raise ValueError("idempotency_key must contain 1 to 256 non-whitespace characters")
+        _require_utf8(idempotency_key, "idempotency_key")
     if isinstance(max_segment_chars, bool) or not isinstance(max_segment_chars, int) or max_segment_chars < 1:
         raise ValueError("max_segment_chars must be a positive integer")
 
