@@ -145,7 +145,7 @@ def test_cli_signed_review_requires_token_and_writes_verifiable_decision(tmp_pat
     monkeypatch.setattr("memora.cli.getpass.getpass", lambda _prompt: reviewer_token)
     monkeypatch.setattr("builtins.input", lambda _prompt: "a")
 
-    text = "Synthetic example with no extracted claims."
+    text = "Synthetic example with no extracted claims.\\u2028Another sentence."
     record = {
         "schema_version": 1,
         "example_id": "review-cli-1",
@@ -167,7 +167,7 @@ def test_cli_signed_review_requires_token_and_writes_verifiable_decision(tmp_pat
     }
     source_path = tmp_path / "proposed.jsonl"
     output_path = tmp_path / "reviewed" / "accepted.jsonl"
-    source_path.write_text(json.dumps(record) + chr(10), encoding="utf-8")
+    source_path.write_text(json.dumps(record, ensure_ascii=False) + chr(10), encoding="utf-8")
 
     monkeypatch.setattr(
         "sys.argv",
@@ -188,7 +188,7 @@ def test_cli_signed_review_requires_token_and_writes_verifiable_decision(tmp_pat
     assert summary["reviewed_this_session"] == 1
     assert summary["accepted"] == 1
     assert summary["training_eligible"] == 1
-    assert source_path.read_text(encoding="utf-8").strip() == json.dumps(record)
+    assert source_path.read_text(encoding="utf-8").strip() == json.dumps(record, ensure_ascii=False)
 
     output = output_path.read_text(encoding="utf-8")
     from memora.teacher_dataset import validate_teacher_dataset_jsonl
@@ -224,7 +224,7 @@ def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypa
         "MEMORA_DATASET_REVIEWER_TOKENS",
         json.dumps({"reviewer-one": reviewer_token}),
     )
-    source_text = "Synthetic approved training example."
+    source_text = "Synthetic approved training example.\\u2028Second sentence."
     proposal = {
         "schema_version": 1,
         "example_id": "export-cli-1",
@@ -252,7 +252,7 @@ def test_cli_training_export_requires_signed_accepted_records(tmp_path, monkeypa
     )
     source_path = tmp_path / "reviewed.jsonl"
     output_path = tmp_path / "training" / "train.jsonl"
-    source_path.write_text(json.dumps(signed) + chr(10), encoding="utf-8")
+    source_path.write_text(json.dumps(signed, ensure_ascii=False) + chr(10), encoding="utf-8")
 
     monkeypatch.setattr(
         "sys.argv",
