@@ -129,8 +129,10 @@ def test_episode_redaction_scrubs_text_evidence_indexes_and_runs(database):
     episode_id = _episode(database, text)
     store_extraction(database, Settings(), episode_id, _person_payload(text))
 
+    database.execute("PRAGMA secure_delete = OFF")
     plan = _plan_episode(database, episode_id)
     result = execute_redaction(database, Settings(), plan.redaction_id, plan.plan_sha256, "test_approver")
+    assert database.execute("PRAGMA secure_delete").fetchone()[0] == 1
 
     episode_row = database.execute(
         "SELECT content, content_sha256, idempotency_key_sha256, redaction_id FROM episodes WHERE id = ?",
