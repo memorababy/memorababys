@@ -158,12 +158,15 @@ def test_bounded_graph_expansion_finds_related_claim_and_preserves_evidence(data
 
 
 def test_per_entity_claim_expansion_reports_truncation(database):
-    text = "Hub has many synthetic facts."
+    text = "The archive note mentions Hub as its owner."
     episode_id = _add_episode(database, text)
     payload = {
         "extractor_name": "retrieval-truncation-fixture",
         "extractor_version": "1",
-        "entities": [{"ref": "hub", "entity_type": "organisation", "name": "Hub"}],
+        "entities": [{
+            "ref": "hub", "entity_type": "organisation", "name": "Hub",
+            "mentions": [{"start_char": text.index("Hub"), "end_char": text.index("Hub") + 3}],
+        }],
         "claims": [
             {
                 "subject_ref": "hub",
@@ -183,7 +186,7 @@ def test_per_entity_claim_expansion_reports_truncation(database):
     }
     store_extraction(database, Settings(), episode_id, payload)
 
-    result = retrieve_text(database, Settings(), "Hub", max_hops=1, limit=50)
+    result = retrieve_text(database, Settings(), "archive", max_hops=1, limit=50)
 
     assert result.expansion_truncated is True
     assert len(result.claims) == 40
