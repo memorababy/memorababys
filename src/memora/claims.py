@@ -82,7 +82,7 @@ class EvidenceInput(InputModel):
     end_char: int = Field(gt=0, strict=True)
     quote: str = Field(min_length=1, max_length=4_096)
     mode: Literal["stated", "reported", "believed", "hypothetical", "inferred"]
-    hedged: bool = False
+    hedged: bool = Field(default=False, strict=True)
     extraction_confidence: float = Field(ge=0.0, le=1.0)
     time_notes: dict[str, Any] | None = None
     attributions: list[AttributionInput] = Field(min_length=1, max_length=4)
