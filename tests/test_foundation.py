@@ -355,3 +355,24 @@ def test_sqlite_sidecar_symlink_is_rejected(tmp_path):
 
     with pytest.raises(DatabaseCapabilityError, match="must not be symlinks"):
         connect(database_path, Settings())
+
+
+def test_connection_context_manager_closes_sqlite_connection(tmp_path):
+    connection = connect(tmp_path / "context-close.sqlite3", Settings())
+    with connection as active:
+        active.execute("CREATE TABLE context_probe (value TEXT)")
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        connection.execute("SELECT 1")
+
+
+def test_connection_context_manager_closes_after_exception(tmp_path):
+    connection = connect(tmp_path / "context-close-error.sqlite3", Settings())
+    with pytest.raises(RuntimeError, match="expected test failure"):
+        with connection as active:
+            active.execute("BEGIN")
+            active.execute("CREATE TABLE context_probe (value TEXT)")
+            raise RuntimeError("expected test failure")
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        connection.execute("SELECT 1")
