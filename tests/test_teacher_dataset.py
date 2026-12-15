@@ -153,7 +153,7 @@ def test_teacher_source_text_rejects_blank_and_nul_values():
         validate_teacher_dataset_jsonl(_jsonl(blank))
 
     nul = _record('Ada said, "I like pears."')
-    nul["source_text"] += "\\x00"
+    nul["source_text"] += "\x00"
     nul["source_sha256"] = hashlib.sha256(nul["source_text"].encode("utf-8")).hexdigest()
     with pytest.raises(ValueError, match="source_text_must_not_contain_nul"):
         validate_teacher_dataset_jsonl(_jsonl(nul))
