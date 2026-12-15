@@ -157,6 +157,43 @@ def test_bounded_graph_expansion_finds_related_claim_and_preserves_evidence(data
     assert check_database(database).ok
 
 
+def test_per_entity_same_as_expansion_reports_truncation(database):
+    text = "A synthetic note mentions Hub."
+    episode_id = _add_episode(database, text)
+    entities = [{
+        "ref": "hub", "entity_type": "organisation", "name": "Hub",
+        "mentions": [{"start_char": text.index("Hub"), "end_char": text.index("Hub") + 3}],
+    }]
+    entities.extend(
+        {"ref": f"alias-{index}", "entity_type": "organisation", "name": f"Alias {index}"}
+        for index in range(101)
+    )
+    store_extraction(database, Settings(), episode_id, {
+        "extractor_name": "retrieval-same-as-truncation-fixture",
+        "extractor_version": "1",
+        "entities": entities,
+        "claims": [],
+    })
+    hub_id = str(database.execute("SELECT entity_id FROM entity_names WHERE name = 'Hub'").fetchone()[0])
+    alias_ids = [
+        str(row[0]) for row in database.execute(
+            "SELECT entity_id FROM entity_names WHERE name LIKE 'Alias %' ORDER BY name"
+        ).fetchall()
+    ]
+    assert len(alias_ids) == 101
+    for index, alias_id in enumerate(alias_ids):
+        database.execute(
+            """INSERT INTO entity_links (id, entity_a, entity_b, kind, decided_by, created_at)
+               VALUES (?, ?, ?, 'same_as', 'synthetic-test', '2026-01-01T00:00:00Z')""",
+            (f"same-as-truncation-{index}", hub_id, alias_id),
+        )
+
+    result = retrieve_text(database, Settings(), "synthetic", max_hops=1)
+
+    assert result.expansion_truncated is True
+    assert any(entity.name == "Hub" for entity in result.entities)
+
+
 def test_per_entity_claim_expansion_reports_truncation(database):
     text = "The archive note mentions Hub as its owner."
     episode_id = _add_episode(database, text)
