@@ -9,8 +9,8 @@ from memora.evaluation import evaluate_teacher_predictions
 from memora.teacher_dataset import sign_teacher_dataset_record
 
 
-def _accepted_test_record(token: str) -> dict:
-    source = 'Ada said, "I like pears."'
+def _accepted_test_record(token: str, *, source_text: str | None = None) -> dict:
+    source = source_text if source_text is not None else 'Ada said, "I like pears."'
     quote = "I like pears"
     quote_start = source.index(quote)
     record = {
@@ -100,6 +100,39 @@ def _prediction(*, polarity: str = "affirmed", object_value: str = "likes pears"
 
 def _jsonl(*records: dict) -> str:
     return "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n"
+
+
+@pytest.mark.parametrize("separator", ["\\u2028", "\\u2029", "\\u0085"])
+def test_evaluator_preserves_unicode_line_separators_in_gold_and_predictions(separator):
+    token = "evaluation-secret-" + "e" * 40
+    source = f'Ada said, "I like pears."{separator}A second sentence.'
+    gold = _accepted_test_record(token, source_text=source)
+    prediction = _prediction()
+    prediction["extraction"]["entities"][0]["name"] = f"Ada{separator}Lovelace"
+
+    report = evaluate_teacher_predictions(
+        _jsonl(gold),
+        _jsonl(prediction),
+        split="test",
+        reviewer_tokens={"reviewer-one": token},
+    )
+
+    assert report.examples == 1
+    assert report.predictions == 1
+    assert report.claims.f1 == 1.0
+
+
+def test_evaluator_accepts_crlf_jsonl_records():
+    token = "evaluation-secret-" + "e" * 40
+    gold = _accepted_test_record(token)
+    prediction = _prediction()
+    report = evaluate_teacher_predictions(
+        _jsonl(gold).replace("\\n", "\\r\\n"),
+        _jsonl(prediction).replace("\\n", "\\r\\n"),
+        split="test",
+        reviewer_tokens={"reviewer-one": token},
+    )
+    assert report.predictions == 1
 
 
 def test_evaluator_scores_exact_student_output_independent_of_entity_ref_names():
