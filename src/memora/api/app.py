@@ -17,7 +17,7 @@ from memora.extractors import (
     run_provider_extraction,
 )
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
-from memora.redaction import RedactionError, execute_redaction, plan_redaction
+from memora.redaction import RedactionError, execute_redaction, finalize_redaction_scrub, plan_redaction
 from memora.retrieve import retrieve_text
 from memora.startup import initialize
 from memora.storage.db import connect
@@ -330,6 +330,24 @@ def create_app(
         except RedactionError as exc:
             raise HTTPException(status_code=409, detail={"code": "redaction_plan_rejected"}) from exc
         return asdict(result)
+
+    @app.post("/v1/redactions/{redaction_id}/finalize-scrub")
+    def finalize_redaction_plan_scrub(
+        redaction_id: str,
+        _api_access: ApiAccess,
+        connection: ConnectionDependency,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any]:
+        _authenticated_redaction_operator(active, authorization)
+        try:
+            scrubbed_at = finalize_redaction_scrub(connection, active, redaction_id)
+        except RedactionError as exc:
+            raise HTTPException(status_code=409, detail={"code": "redaction_scrub_rejected"}) from exc
+        return {
+            "redaction_id": redaction_id,
+            "scrubbed_at": scrubbed_at,
+            "scrub_pending": scrubbed_at is None,
+        }
 
     @app.get("/v1/episodes/{episode_id}", response_model=EpisodeResponse)
     def get_episode_endpoint(episode_id: str, _api_access: ApiAccess, connection: ConnectionDependency) -> EpisodeResponse:

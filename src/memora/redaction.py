@@ -70,6 +70,8 @@ class RedactionExecution:
     deleted_counts: dict[str, int]
     updated_counts: dict[str, int]
     completed_at: str
+    scrubbed_at: str | None
+    scrub_pending: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +81,7 @@ class LedgerReplayResult:
     already_present: int
     target_absent: int
     redaction_ids: tuple[str, ...]
+    scrub_pending: tuple[str, ...]
 
 
 def _canonical(value: Any) -> str:
@@ -609,6 +612,10 @@ def execute_redaction(
     """Execute only an unchanged, explicitly approved plan in one SQL transaction."""
     settings.validate()
     approved_by = _validate_operator(approved_by, "approved_by")
+    connection.execute("PRAGMA secure_delete = ON")
+    secure_delete = connection.execute("PRAGMA secure_delete").fetchone()
+    if secure_delete is None or int(secure_delete[0]) != 1:
+        raise RedactionError("SQLite secure_delete must be enabled before redaction")
     savepoint = _begin_write_transaction(connection)
     try:
         redaction = connection.execute(
@@ -737,24 +744,88 @@ def execute_redaction(
             "UPDATE redactions SET status = 'completed', completed_at = ? WHERE id = ?",
             (completed_at, redaction_id),
         )
-        connection.execute(
-            "UPDATE redactions SET scrubbed_at = ? WHERE id = ?",
-            (completed_at, redaction_id),
-        )
-
         from memora.storage.integrity import check_database
 
         report = check_database(connection)
         if not report.ok:
             raise RedactionError("post-redaction integrity check failed: " + ",".join(report.problems))
         _commit_write_transaction(connection, savepoint)
-        return RedactionExecution(
-            redaction_id, "completed", expected_plan_sha256,
-            dict(sorted(deleted.items())), dict(sorted(updated.items())), completed_at,
-        )
     except Exception:
         _rollback_write_transaction(connection, savepoint)
         raise
+
+    scrubbed_at = (
+        finalize_redaction_scrub(connection, settings, redaction_id, clock=clock)
+        if savepoint is None
+        else None
+    )
+    return RedactionExecution(
+        redaction_id=redaction_id,
+        status="completed",
+        plan_sha256=expected_plan_sha256,
+        deleted_counts=dict(sorted(deleted.items())),
+        updated_counts=dict(sorted(updated.items())),
+        completed_at=completed_at,
+        scrubbed_at=scrubbed_at,
+        scrub_pending=scrubbed_at is None,
+    )
+
+
+def _wal_checkpoint_truncated(connection: sqlite3.Connection) -> bool:
+    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint is None:
+        return False
+    busy, log_frames, checkpointed_frames = (int(value) for value in checkpoint)
+    return busy == 0 and (log_frames < 0 or checkpointed_frames >= log_frames)
+
+
+def finalize_redaction_scrub(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    redaction_id: str,
+    *,
+    clock: Clock | None = None,
+) -> str | None:
+    """Checkpoint and truncate the WAL before marking a completed redaction scrubbed.
+
+    Returns the scrub timestamp, or None while an active reader prevents a
+    truncating checkpoint. The operation is safe to retry after readers close.
+    """
+    settings.validate()
+    if connection.in_transaction:
+        raise RedactionError("WAL scrub finalization requires no open transaction")
+    row = connection.execute(
+        "SELECT status, scrubbed_at FROM redactions WHERE id = ? AND namespace = ?",
+        (redaction_id, settings.namespace),
+    ).fetchone()
+    if row is None or str(row["status"]) != "completed":
+        raise RedactionError("only a completed redaction can be scrub-finalized")
+    if not _wal_checkpoint_truncated(connection):
+        return None
+    if row["scrubbed_at"] is not None:
+        return str(row["scrubbed_at"])
+
+    scrubbed_at = utc_timestamp(clock)
+    savepoint = _begin_write_transaction(connection)
+    try:
+        cursor = connection.execute(
+            """UPDATE redactions SET scrubbed_at = ?
+               WHERE id = ? AND namespace = ? AND status = 'completed' AND scrubbed_at IS NULL""",
+            (scrubbed_at, redaction_id, settings.namespace),
+        )
+        if cursor.rowcount != 1:
+            current = connection.execute(
+                "SELECT scrubbed_at FROM redactions WHERE id = ? AND namespace = ?",
+                (redaction_id, settings.namespace),
+            ).fetchone()
+            if current is None or current["scrubbed_at"] is None:
+                raise RedactionError("redaction scrub state changed unexpectedly")
+            scrubbed_at = str(current["scrubbed_at"])
+        _commit_write_transaction(connection, savepoint)
+    except Exception:
+        _rollback_write_transaction(connection, savepoint)
+        raise
+    return scrubbed_at
 
 
 def cancel_redaction(
@@ -804,6 +875,10 @@ def export_redaction_ledger(
     settings: Settings,
 ) -> str:
     """Export completed redactions as a hash-chained JSONL ledger with no source text."""
+    if connection.in_transaction:
+        raise RedactionError("redaction ledger export requires no open transaction")
+    if not _wal_checkpoint_truncated(connection):
+        raise RedactionError("redaction WAL scrub is pending; close active readers and retry")
     rows = connection.execute(
         """SELECT id, namespace, target_kind, target_id, target_ids_json, reason_code,
                   requested_by, approved_by, created_at, approved_at, completed_at, plan_sha256
@@ -1087,4 +1162,11 @@ def replay_redaction_ledger(
             connection.rollback()
         raise
 
-    return LedgerReplayResult(len(records), replayed, already_present, target_absent, tuple(replay_ids))
+    scrub_pending = tuple(
+        redaction_id
+        for redaction_id in replay_ids
+        if finalize_redaction_scrub(connection, settings, redaction_id, clock=clock) is None
+    )
+    return LedgerReplayResult(
+        len(records), replayed, already_present, target_absent, tuple(replay_ids), scrub_pending
+    )

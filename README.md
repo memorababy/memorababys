@@ -77,6 +77,15 @@ The current HTTP routes are:
 
 See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
 
+A redaction is reported as logically completed immediately after its database transaction commits. It is marked physically scrubbed only after a successful `PRAGMA wal_checkpoint(TRUNCATE)`. If an active reader prevents truncation, the result includes `scrub_pending: true`; close long-running readers and retry:
+
+```bash
+memora --database data/memora.sqlite3 redaction-finalize-scrub --redaction-id <redaction-id>
+memora --database data/memora.sqlite3 redaction-export-ledger --output data/redactions.jsonl
+```
+
+Ledger export independently requires a successful WAL checkpoint. This protects the active SQLite database and WAL; it cannot erase copies in backups, filesystem snapshots, SSD remapping layers, or external exports. Replay the redaction ledger against every backup before restoring it to service, and use host-level encrypted storage for database and backup files.
+
 ## Backups and recovery
 
 Create a consistent SQLite online backup. MEMORA verifies SQLite integrity, foreign keys and application invariants before publishing the snapshot. The output is a new, private file; existing files are never overwritten.

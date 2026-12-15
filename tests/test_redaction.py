@@ -13,11 +13,13 @@ from memora.redaction import (
     RedactionPlanStale,
     execute_redaction,
     export_redaction_ledger,
+    finalize_redaction_scrub,
     plan_redaction,
     replay_redaction_ledger,
     write_redaction_ledger,
 )
 from memora.retrieve import retrieve_text
+from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
 
@@ -127,8 +129,10 @@ def test_episode_redaction_scrubs_text_evidence_indexes_and_runs(database):
     episode_id = _episode(database, text)
     store_extraction(database, Settings(), episode_id, _person_payload(text))
 
+    database.execute("PRAGMA secure_delete = OFF")
     plan = _plan_episode(database, episode_id)
     result = execute_redaction(database, Settings(), plan.redaction_id, plan.plan_sha256, "test_approver")
+    assert database.execute("PRAGMA secure_delete").fetchone()[0] == 1
 
     episode_row = database.execute(
         "SELECT content, content_sha256, idempotency_key_sha256, redaction_id FROM episodes WHERE id = ?",
@@ -147,6 +151,8 @@ def test_episode_redaction_scrubs_text_evidence_indexes_and_runs(database):
     assert fetch_episode(database, Settings(), episode_id) is None
     assert retrieve_text(database, Settings(), "Linus").episodes == ()
     assert result.status == "completed"
+    assert result.scrub_pending is False
+    assert result.scrubbed_at is not None
     assert check_database(database).ok
 
 
@@ -310,6 +316,7 @@ def test_ledger_replay_is_idempotent_and_contains_no_memory_text(database, tmp_p
     )
     assert replay.replayed == 1
     assert replay.already_present == 0
+    assert replay.scrub_pending == ()
     assert backup_connection.execute(
         "SELECT content FROM episodes WHERE id = ?", (episode_id,)
     ).fetchone()[0] is None
@@ -319,6 +326,7 @@ def test_ledger_replay_is_idempotent_and_contains_no_memory_text(database, tmp_p
     )
     assert second.replayed == 0
     assert second.already_present == 1
+    assert second.scrub_pending == ()
     report = check_database(backup_connection)
     assert report.ok, report.problems
     backup_connection.close()
@@ -508,3 +516,46 @@ def test_write_redaction_ledger_publishes_new_file(database, tmp_path):
     assert count == 1
     assert output_path.read_text(encoding="utf-8") == export_redaction_ledger(database, Settings())
     assert not list(output_path.parent.glob("*.tmp"))
+
+
+def test_redaction_waits_for_wal_reader_before_marking_scrubbed(tmp_path):
+    database_path = tmp_path / "redaction-wal.sqlite3"
+    settings = Settings(database_path=database_path)
+    initialize(database_path, settings)
+    writer = connect(database_path, settings)
+    reader = connect(database_path, settings)
+    try:
+        text = "Sensitive synthetic WAL fixture."
+        episode_id = ingest_text(writer, settings, text).episode_id
+
+        reader.execute("BEGIN")
+        assert reader.execute(
+            "SELECT content FROM episodes WHERE id = ?", (episode_id,)
+        ).fetchone()["content"] == text
+
+        plan = plan_redaction(
+            writer, settings, "episode", episode_id, "subject_request", "requester"
+        )
+        execution = execute_redaction(
+            writer, settings, plan.redaction_id, plan.plan_sha256, "approver"
+        )
+
+        assert execution.status == "completed"
+        assert execution.scrub_pending is True
+        assert execution.scrubbed_at is None
+        assert writer.execute(
+            "SELECT scrubbed_at FROM redactions WHERE id = ?", (plan.redaction_id,)
+        ).fetchone()["scrubbed_at"] is None
+        with pytest.raises(RedactionError, match="WAL scrub is pending"):
+            export_redaction_ledger(writer, settings)
+
+        reader.close()
+        scrubbed_at = finalize_redaction_scrub(writer, settings, plan.redaction_id)
+        assert scrubbed_at is not None
+        assert writer.execute(
+            "SELECT scrubbed_at FROM redactions WHERE id = ?", (plan.redaction_id,)
+        ).fetchone()["scrubbed_at"] == scrubbed_at
+        assert export_redaction_ledger(writer, settings)
+    finally:
+        reader.close()
+        writer.close()

@@ -245,6 +245,15 @@ def test_api_redaction_requires_distinct_authenticated_operators(tmp_path):
         )
         assert executed.status_code == 200
         assert executed.json()["status"] == "completed"
+        assert executed.json()["scrub_pending"] is False
+        assert executed.json()["scrubbed_at"] is not None
+        finalized = client.post(
+            f"/v1/redactions/{plan['redaction_id']}/finalize-scrub",
+            headers=approver_headers,
+        )
+        assert finalized.status_code == 200
+        assert finalized.json()["scrub_pending"] is False
+        assert finalized.json()["scrubbed_at"] == executed.json()["scrubbed_at"]
         assert client.get(f"/v1/episodes/{episode_id}").status_code == 404
 
 
