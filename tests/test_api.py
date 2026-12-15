@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi.testclient import TestClient
 
-from memora.api.app import create_app
+from memora.api.app import MAX_REQUEST_BODY_BYTES, RequestBodyLimitMiddleware, create_app
 from memora.config import Settings
 
 API_TOKEN = "memora-test-api-token-" + "x" * 32
@@ -411,3 +413,64 @@ def test_api_rejects_caller_identity_spoofing_in_ingest_payload(tmp_path):
             json={"text": "Synthetic provenance test.", "caller_id": "forged-client"},
         )
         assert response.status_code == 422
+
+
+def test_api_rejects_oversized_declared_request_body(tmp_path):
+    settings = _settings(database_path=tmp_path / "body-limit.sqlite3")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/ingest",
+            content=b"x" * (MAX_REQUEST_BODY_BYTES + 1),
+            headers={"Content-Type": "application/json"},
+        )
+    assert response.status_code == 413
+    assert response.json()["detail"] == {"code": "request_body_too_large"}
+
+
+def test_request_body_middleware_rejects_oversized_chunked_body():
+    messages = [
+        {"type": "http.request", "body": b"1234", "more_body": True},
+        {"type": "http.request", "body": b"5678", "more_body": False},
+    ]
+    sent = []
+    downstream_called = False
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    async def downstream(_scope, _receive, _send):
+        nonlocal downstream_called
+        downstream_called = True
+
+    middleware = RequestBodyLimitMiddleware(downstream, max_bytes=6, max_concurrent=1)
+    asyncio.run(middleware({"type": "http", "headers": []}, receive, send))
+
+    assert downstream_called is False
+    assert sent[0]["status"] == 413
+    assert b"request_body_too_large" in sent[1]["body"]
+
+
+def test_request_body_middleware_rejects_ambiguous_content_length():
+    sent = []
+
+    async def receive():
+        raise AssertionError("body must not be read for ambiguous framing")
+
+    async def send(message):
+        sent.append(message)
+
+    async def downstream(_scope, _receive, _send):
+        raise AssertionError("downstream application must not run")
+
+    middleware = RequestBodyLimitMiddleware(downstream, max_bytes=10, max_concurrent=1)
+    scope = {
+        "type": "http",
+        "headers": [(b"content-length", b"1"), (b"content-length", b"1")],
+    }
+    asyncio.run(middleware(scope, receive, send))
+
+    assert sent[0]["status"] == 400
+    assert b"invalid_content_length" in sent[1]["body"]

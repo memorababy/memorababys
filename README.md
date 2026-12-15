@@ -63,6 +63,8 @@ The current HTTP routes are:
 - `POST /v1/redactions` — create a non-destructive redaction plan. The requester identity is derived from an operator bearer token.
 - `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, authenticated as a different configured operator.
 
+The ASGI layer caps request bodies at 5 MiB before authentication and JSON validation, counts streamed/chunked bodies, rejects ambiguous Content-Length framing, and bounds concurrent body buffering to twice the configured database in-flight limit. This is a payload and memory bound, not a substitute for reverse-proxy rate limiting, TLS, request timeouts, or network-level denial-of-service protection.
+
 ## Safety during development
 
 - Use invented **synthetic** examples only. The database rejects records labelled `real`.

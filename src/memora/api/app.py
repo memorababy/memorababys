@@ -1,4 +1,5 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
+import json
 import sqlite3
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from memora.claims import ExtractionPayload, store_extraction
 from memora.config import Settings
@@ -22,6 +24,94 @@ from memora.retrieve import retrieve_text
 from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
+
+MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024
+
+
+class RequestBodyLimitMiddleware:
+    """Bound request buffering before authentication and Pydantic validation."""
+
+    def __init__(self, app: ASGIApp, *, max_bytes: int, max_concurrent: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+        self.buffer_slots = BoundedSemaphore(max_concurrent)
+
+    async def _reject(self, send: Send, status: int, code: str) -> None:
+        body = json.dumps({"detail": {"code": code}}).encode("utf-8")
+        await send({
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        if not self.buffer_slots.acquire(blocking=False):
+            await self._reject(send, 503, "request_capacity_exceeded")
+            return
+        try:
+            content_lengths = [
+                value for key, value in scope.get("headers", []) if key.lower() == b"content-length"
+            ]
+            transfer_encodings = [
+                value for key, value in scope.get("headers", []) if key.lower() == b"transfer-encoding"
+            ]
+            if len(content_lengths) > 1 or (content_lengths and transfer_encodings):
+                await self._reject(send, 400, "invalid_content_length")
+                return
+            raw_length = content_lengths[0] if content_lengths else None
+            if raw_length is not None:
+                if not raw_length.isdigit():
+                    await self._reject(send, 400, "invalid_content_length")
+                    return
+                try:
+                    declared_length = int(raw_length)
+                except ValueError:
+                    await self._reject(send, 400, "invalid_content_length")
+                    return
+                if declared_length < 0:
+                    await self._reject(send, 400, "invalid_content_length")
+                    return
+                if declared_length > self.max_bytes:
+                    await self._reject(send, 413, "request_body_too_large")
+                    return
+
+            chunks: list[bytes] = []
+            total_bytes = 0
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                if message["type"] != "http.request":
+                    continue
+                chunk = message.get("body", b"")
+                total_bytes += len(chunk)
+                if total_bytes > self.max_bytes:
+                    await self._reject(send, 413, "request_body_too_large")
+                    return
+                chunks.append(chunk)
+                if not message.get("more_body", False):
+                    break
+
+            body = b"".join(chunks)
+            replayed = False
+
+            async def replay_receive() -> Message:
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
+
+            await self.app(scope, replay_receive, send)
+        finally:
+            self.buffer_slots.release()
 
 
 class IngestRequest(BaseModel):
@@ -175,6 +265,11 @@ def create_app(
             "claims and can call an injected external extraction provider."
         ),
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_bytes=MAX_REQUEST_BODY_BYTES,
+        max_concurrent=active.max_in_flight * 2,
     )
 
     @app.get("/health")
