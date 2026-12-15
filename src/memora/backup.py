@@ -88,6 +88,10 @@ def _validate_backup_file(path: Path) -> Path:
     candidate = path.expanduser()
     if candidate.is_symlink() or not candidate.is_file():
         raise BackupError("backup_input_must_be_a_regular_file")
+    parent = candidate.parent.resolve()
+    if os.name != "nt" and stat.S_IMODE(parent.stat().st_mode) & 0o022:
+        raise BackupError("backup_input_directory_must_not_be_group_world_writable")
+    candidate = parent / candidate.name
     _reject_backup_sidecars(candidate)
     if os.name != "nt" and stat.S_IMODE(candidate.stat().st_mode) & 0o077:
         raise BackupError("backup_file_permissions_are_too_open")
