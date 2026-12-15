@@ -128,7 +128,7 @@ def test_evaluator_accepts_crlf_jsonl_records():
     prediction = _prediction()
     report = evaluate_teacher_predictions(
         _jsonl(gold).replace("\n", "\r\n"),
-        _jsonl(prediction).replace("\\n", "\\r\\n"),
+        _jsonl(prediction).replace("\n", "\r\n"),
         split="test",
         reviewer_tokens={"reviewer-one": token},
     )
