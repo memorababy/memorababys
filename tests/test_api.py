@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import sqlite3
 from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
@@ -601,3 +603,136 @@ def test_default_extraction_provider_reads_environment_keys(monkeypatch):
 
     assert isinstance(provider, ProviderPool)
     assert provider.provider_ids == ("instance-a", "instance-b")
+
+
+
+def test_state_api_ingest_returns_portable_sqlite_state_and_retrieve_requires_it(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-state.sqlite3", namespace="portable-state")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        ingested = client.post(
+            "/v1/state/ingest",
+            json={"text": "Linus works on the Linux kernel."},
+        )
+        assert ingested.status_code == 200
+        first = ingested.json()
+        assert first["operation"] == "ingest"
+        assert first["created"] is True
+        assert first["database_state"]
+        assert first["database_state_bytes"] > 0
+        assert len(first["database_state_sha256"]) == 64
+        assert len(base64.b64decode(first["database_state"])) == first["database_state_bytes"]
+
+        missing_state = client.post("/v1/state/retrieve", json={"text": "Linux kernel"})
+        assert missing_state.status_code == 422
+
+        retrieved = client.post(
+            "/v1/state/retrieve",
+            json={
+                "text": "Linux kernel",
+                "database_state": first["database_state"],
+            },
+        )
+        assert retrieved.status_code == 200
+        episodes = retrieved.json()["retrieval"]["episodes"]
+        assert any(item["episode_id"] == first["episode_id"] for item in episodes)
+
+
+def test_state_ingest_accepts_and_returns_updated_database_state(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-append.sqlite3", namespace="portable-append")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        first = client.post("/v1/state/ingest", json={"text": "Ada studies mathematics."})
+        second = client.post(
+            "/v1/state/ingest",
+            json={
+                "text": "Ada also studies computer science.",
+                "database_state": first.json()["database_state"],
+            },
+        )
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert second.json()["created"] is True
+        retrieved = client.post(
+            "/v1/state/retrieve",
+            json={
+                "text": "Ada",
+                "database_state": second.json()["database_state"],
+                "limit": 10,
+            },
+        )
+        assert retrieved.status_code == 200
+        episode_ids = {item["episode_id"] for item in retrieved.json()["retrieval"]["episodes"]}
+        assert first.json()["episode_id"] in episode_ids
+        assert second.json()["episode_id"] in episode_ids
+
+
+def test_state_retrieve_rejects_an_empty_sqlite_database(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-empty.sqlite3", namespace="portable-empty")
+    empty = sqlite3.connect(":memory:")
+    try:
+        empty_state = base64.b64encode(empty.serialize()).decode("ascii")
+    finally:
+        empty.close()
+
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/state/retrieve",
+            json={"text": "Anything", "database_state": empty_state},
+        )
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "database_empty"}
+
+
+def test_state_bc_text_only_ingests_and_returns_database_without_retrieval(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-bc-new.sqlite3", namespace="portable-bc-new")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/state/bc",
+            json={"text": "Alex collects vintage cameras."},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "ingest_only"
+    assert payload["stored"] is True
+    assert payload["episode_id"]
+    assert payload["related"] == []
+    assert payload["related_text"] == ""
+    assert payload["retrieval"] is None
+    assert payload["database_state"]
+
+
+def test_state_bc_with_database_ingests_then_retrieves_updated_state(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-bc-existing.sqlite3", namespace="portable-bc-existing")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        first = client.post(
+            "/v1/state/bc",
+            json={"text": "Alex adopted a dog from the shelter."},
+        )
+        assert first.status_code == 200
+        second = client.post(
+            "/v1/state/bc",
+            json={
+                "text": "Alex took the dog for a walk this morning.",
+                "database_state": first.json()["database_state"],
+            },
+        )
+    assert second.status_code == 200
+    payload = second.json()
+    assert payload["mode"] == "ingest_and_retrieve"
+    assert payload["stored"] is True
+    assert payload["episode_id"] != first.json()["episode_id"]
+    related_episodes = {
+        item["memory_id"] for item in payload["related"]
+        if item["memory_type"] == "episode"
+    }
+    assert payload["episode_id"] in related_episodes
+    assert first.json()["episode_id"] in related_episodes
+    assert "[EPISODE]" in payload["related_text"]
+    assert payload["database_state"]
+
+
+def test_persistent_retrieve_rejects_empty_database(tmp_path):
+    settings = _settings(database_path=tmp_path / "empty-retrieve.sqlite3", namespace="empty-retrieve")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post("/v1/retrieve", json={"query": "Nothing stored yet"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "database_empty"}
