@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from memora.claims import ClaimInput, ExtractionPayload
+from memora.claims import ClaimInput, EvidenceInput, ExtractionPayload
 from memora.extractors import ProviderOutput
 from memora.student import EntityStudentModel, load_teacher_supervision_jsonl, predict_entity_mentions
 from memora.teacher_dataset import TeacherExample, validate_extraction_payload
@@ -271,14 +271,14 @@ def _time_notes_are_source_bound(notes: dict[str, Any] | None, sentence: str) ->
 
 
 def _attribution_roles(
-    claim: ClaimInput,
+    evidence: EvidenceInput,
     subject_ref: str,
     object_ref: str | None,
     other_refs: Sequence[str],
 ) -> list[dict[str, str]] | None:
     roles: list[dict[str, str]] = []
     other_index = {ref: index for index, ref in enumerate(other_refs)}
-    for item in claim.evidence[0].attributions:
+    for item in evidence.attributions:
         if item.entity_ref is None:
             role = "outer"
         elif item.entity_ref == subject_ref:
@@ -290,22 +290,22 @@ def _attribution_roles(
         else:
             return None
         roles.append({"role": role, "act": item.act})
-    if claim.evidence[0].mode == "stated" and len(roles) != 1:
+    if evidence.mode == "stated" and len(roles) != 1:
         return None
-    if claim.evidence[0].mode == "reported" and len(roles) < 2:
+    if evidence.mode == "reported" and len(roles) < 2:
         return None
     return roles
 
 
 def _decision_fields(
     claim: ClaimInput,
+    evidence: EvidenceInput,
     sentence: str,
     subject_ref: str,
     object_ref: str | None,
     other_refs: Sequence[str],
 ) -> dict[str, Any] | None:
-    evidence = claim.evidence[0]
-    roles = _attribution_roles(claim, subject_ref, object_ref, other_refs)
+    roles = _attribution_roles(evidence, subject_ref, object_ref, other_refs)
     if roles is None:
         return None
 
@@ -376,6 +376,7 @@ def _training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any]]]:
             sentence = text[sentence_start:sentence_end]
             fields = _decision_fields(
                 claim,
+                evidence,
                 sentence,
                 claim.subject_ref,
                 claim.object_entity_ref,
@@ -408,7 +409,7 @@ def _training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any]]]:
                     key, other_refs = keyed
                     # Recompute attribution roles with the exact entity context encoded by this key.
                     row_fields = _decision_fields(
-                        claim, sentence, claim.subject_ref, claim.object_entity_ref, other_refs
+                        claim, evidence, sentence, claim.subject_ref, claim.object_entity_ref, other_refs
                     )
                     if row_fields is not None:
                         rows.append((key, row_fields))
@@ -586,7 +587,8 @@ def predict_relation_claims(
                 if template is None:
                     abstentions["unseen_template"] += 1
                     continue
-                if template.ambiguous_heads:
+                ambiguous = set(template.ambiguous_heads)
+                if any(field in ambiguous for field in _MANDATORY_FIELDS):
                     abstentions["ambiguous_template_head"] += 1
                     continue
                 fields = template.fields
@@ -625,8 +627,15 @@ def predict_relation_claims(
                     abstentions["unresolved_attribution"] += 1
                     continue
 
-                temporal = _resolve_temporal_fields(fields, sentence)
-                if temporal is None or not _valid_time_notes(fields.get("time_notes"), sentence):
+                temporal_fields = dict(fields)
+                for temporal_head in ("valid_from", "valid_to"):
+                    if temporal_head in ambiguous:
+                        temporal_fields[temporal_head] = {
+                            "present": False, "date_index": None, "precision": None
+                        }
+                temporal = _resolve_temporal_fields(temporal_fields, sentence)
+                time_notes = None if "time_notes" in ambiguous else fields.get("time_notes")
+                if temporal is None or not _valid_time_notes(time_notes, sentence):
                     abstentions["unresolved_temporal_value"] += 1
                     continue
 
@@ -640,8 +649,8 @@ def predict_relation_claims(
                     "extraction_confidence": 0.5,
                     "attributions": attributions,
                 }
-                if fields.get("time_notes") is not None:
-                    evidence["time_notes"] = fields["time_notes"]
+                if time_notes is not None:
+                    evidence["time_notes"] = time_notes
                 claim: dict[str, Any] = {
                     "subject_ref": candidate.subject_ref,
                     "predicate_id": predicate_id,
@@ -906,7 +915,7 @@ def claim_student_model_from_json(content: str) -> ClaimStudentModel:
                     or not isinstance(role["role"], str)
                     or not (
                         role["role"] in {"outer", "subject", "object"}
-                        or re.fullmatch(r"other:\\d+", role["role"])
+                        or re.fullmatch(r"other:\d+", role["role"])
                     )
                     or role["act"] not in _ATTRIBUTION_ACTS
                 ):
