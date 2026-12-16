@@ -57,17 +57,17 @@ and the existing dataset digest and task/source binding still apply. For
 example, after batch 001's first five pending train tasks, generate batch 002:
 
 ~~~bash
-memora teacher-data-prompt \\
-  --input training/seed/proposed.jsonl \\
-  --output artifacts/teacher/batch-002-manifest.json \\
-  --split train \\
-  --offset 5 \\
+memora teacher-data-prompt \
+  --input training/seed/proposed.jsonl \
+  --output artifacts/teacher/batch-002-manifest.json \
+  --split train \
+  --offset 5 \
   --limit 5
 
-memora teacher-data-import \\
-  --input training/seed/proposed.jsonl \\
-  --manifest artifacts/teacher/batch-002-manifest.json \\
-  --candidates training/teacher_runs/batch-002/gpt6-candidates.jsonl \\
+memora teacher-data-import \
+  --input training/seed/proposed.jsonl \
+  --manifest artifacts/teacher/batch-002-manifest.json \
+  --candidates training/teacher_runs/batch-002/gpt6-candidates.jsonl \
   --output artifacts/teacher/batch-002-proposals.jsonl
 ~~~
 
@@ -83,11 +83,11 @@ The GPT-6 candidate set now covers the complete 50-example corpus:
 
 | Batch | Split | Tasks |
 |---|---|---:|
-| \`batch-001\` | train | 5 |
-| \`batch-002\` | train | 5 |
-| \`batch-003\` | train | 20 |
-| \`batch-004\` | validation | 10 |
-| \`batch-005\` | test | 10 |
+| `batch-001` | train | 5 |
+| `batch-002` | train | 5 |
+| `batch-003` | train | 20 |
+| `batch-004` | validation | 10 |
+| `batch-005` | test | 10 |
 
 Each folder includes a README and a JSONL candidate file. The sequential importer script builds each prompt manifest against the cumulative output of the previous batch. Imported GPT-6 tasks are skipped by the next prompt build, while the manifest still binds the exact dataset digest and task/source hashes.
 
@@ -97,9 +97,9 @@ From the repository root, the complete derived dataset can be produced with:
 bash training/teacher_runs/import_all_batches.sh
 ~~~
 
-The final cumulative output is \`artifacts/teacher/gpt6-batch-005-dataset.jsonl\`. The script requires the \`memora\` CLI to be installed in the active environment and writes only new files; it will not overwrite existing outputs. It does not need an OpenAI API key or reviewer credential because it only imports the committed candidate JSONL files.
+The final cumulative output is `artifacts/teacher/gpt6-batch-005-dataset.jsonl`. The script requires the `memora` CLI to be installed in the active environment and writes only new files; it will not overwrite existing outputs. It does not need an OpenAI API key or reviewer credential because it only imports the committed candidate JSONL files.
 
-The candidate annotations remain \`proposed\` with \`review=null\`. The next section explains how to export them as teacher-generated distillation targets without confusing them with human-signed gold labels.
+The candidate annotations remain `proposed` with `review=null`. The next section explains how to export them as teacher-generated distillation targets without confusing them with human-signed gold labels.
 
 Create a bounded prompt pack for the training partition:
 
@@ -205,23 +205,23 @@ The human-gold `teacher-data-export` command refuses to create an export until a
 After the cumulative import above, export each split from the same derived dataset:
 
 ~~~bash
-memora teacher-data-export-candidates \\
-  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \\
-  --output artifacts/teacher/gpt6-train-distillation.jsonl \\
+memora teacher-data-export-candidates \
+  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \
+  --output artifacts/teacher/gpt6-train-distillation.jsonl \
   --split train
 
-memora teacher-data-export-candidates \\
-  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \\
-  --output artifacts/teacher/gpt6-validation-reference.jsonl \\
+memora teacher-data-export-candidates \
+  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \
+  --output artifacts/teacher/gpt6-validation-reference.jsonl \
   --split validation
 
-memora teacher-data-export-candidates \\
-  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \\
-  --output artifacts/teacher/gpt6-test-reference.jsonl \\
+memora teacher-data-export-candidates \
+  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \
+  --output artifacts/teacher/gpt6-test-reference.jsonl \
   --split test
 ~~~
 
-This export includes only records imported by the exact GPT-6 prompt version. Each row carries \`supervision_source=teacher_generated\`, \`teacher_id\` and \`teacher_version\`. It does not set \`annotation_status=accepted\`, create a human signature or change the canonical seed file. Use the train export for teacher-student optimization. Validation/test exports are teacher references only; metrics against them measure agreement with GPT-6 and do not establish factual accuracy. Do not mix the held-out splits into training.
+This export includes only records imported by the exact GPT-6 prompt version. Each row carries `supervision_source=teacher_generated`, `teacher_id` and `teacher_version`. It does not set `annotation_status=accepted`, create a human signature or change the canonical seed file. Use the train export for teacher-student optimization. Validation/test exports are teacher references only; metrics against them measure agreement with GPT-6 and do not establish factual accuracy. Do not mix the held-out splits into training.
 
 ## Evaluate a student model
 
