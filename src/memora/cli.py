@@ -15,6 +15,12 @@ from memora.backup import BackupReport, create_backup, prune_backups, restore_ba
 from memora.clock import utc_timestamp
 from memora.config import Settings
 from memora.evaluation import evaluate_teacher_predictions
+from memora.claim_student import (
+    claim_student_model_from_json,
+    claim_student_model_to_json,
+    evaluate_claim_student,
+    train_claim_student,
+)
 from memora.redaction import (
     RedactionError,
     execute_redaction,
@@ -134,6 +140,26 @@ def build_parser() -> argparse.ArgumentParser:
     student_evaluate.add_argument("--split", choices=("validation", "test"), required=True)
     student_evaluate.add_argument("--predictions", type=Path, required=True)
     student_evaluate.add_argument("--report", type=Path, required=True)
+
+    claim_student_train = subparsers.add_parser(
+        "claim-student-train",
+        help="train the conservative Phase 3B relation student and evaluate only on validation",
+    )
+    claim_student_train.add_argument("--train", type=Path, required=True)
+    claim_student_train.add_argument("--validation", type=Path, required=True)
+    claim_student_train.add_argument("--model-output", type=Path, required=True)
+    claim_student_train.add_argument("--validation-predictions", type=Path, required=True)
+    claim_student_train.add_argument("--validation-report", type=Path, required=True)
+
+    claim_student_evaluate = subparsers.add_parser(
+        "claim-student-evaluate",
+        help="evaluate a frozen Phase 3B relation student against teacher validation references only",
+    )
+    claim_student_evaluate.add_argument("--model", type=Path, required=True)
+    claim_student_evaluate.add_argument("--dataset", type=Path, required=True)
+    claim_student_evaluate.add_argument("--split", choices=("validation",), required=True)
+    claim_student_evaluate.add_argument("--predictions", type=Path, required=True)
+    claim_student_evaluate.add_argument("--report", type=Path, required=True)
 
     semantic_index = subparsers.add_parser(
         "semantic-index",
@@ -592,6 +618,53 @@ def main() -> int:
         except (ValueError, OSError) as exc:
             print(json.dumps({
                 "status": "error", "code": "student_evaluation_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "claim-student-train":
+        try:
+            result = train_claim_student(
+                args.train.read_text(encoding="utf-8"),
+                args.validation.read_text(encoding="utf-8"),
+            )
+            _publish_student_outputs({
+                args.model_output: claim_student_model_to_json(result.model),
+                args.validation_predictions: result.validation_predictions_jsonl,
+                args.validation_report: json.dumps(result.validation_report, ensure_ascii=False, indent=2) + "\\n",
+            })
+            print(json.dumps({
+                "status": "ok",
+                "algorithm": result.model.algorithm,
+                "training_examples": len(result.model.training_example_ids),
+                "training_templates": len(result.model.templates),
+                "validation_examples": result.validation_report["examples"],
+                "validation_report": str(args.validation_report),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "claim_student_training_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "claim-student-evaluate":
+        try:
+            model = claim_student_model_from_json(args.model.read_text(encoding="utf-8"))
+            report, predictions = evaluate_claim_student(
+                model, args.dataset.read_text(encoding="utf-8"), expected_split=args.split
+            )
+            _publish_student_outputs({
+                args.predictions: predictions,
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\\n",
+            })
+            print(json.dumps({
+                "status": "ok", "split": args.split, "examples": report["examples"],
+                "report": str(args.report), "predictions": str(args.predictions),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "claim_student_evaluation_failed", "detail": str(exc)
             }), file=sys.stderr)
             return 2
 
