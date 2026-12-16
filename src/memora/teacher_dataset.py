@@ -385,3 +385,59 @@ def validate_teacher_dataset_jsonl(
         evaluation_eligible=evaluation_eligible,
         unique_groups=len(group_splits),
     )
+
+def export_teacher_supervision_jsonl(
+    content: str,
+    *,
+    split: Literal["train", "validation", "test"],
+    reviewer_tokens: Mapping[str, str] | None = None,
+) -> str:
+    """Export imported GPT-6 teacher targets without claiming human review.
+
+    This is a separate distillation-data lane from signed human-accepted export.
+    The output explicitly carries teacher provenance so downstream training and
+    evaluation reports can distinguish teacher agreement from human gold data.
+    """
+    if split not in {"train", "validation", "test"}:
+        raise ValueError("invalid_dataset_split")
+    tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
+    validate_teacher_dataset_jsonl(content, tokens)
+
+    exported: list[str] = []
+    for line in split_jsonl_lines(content):
+        if not line.strip():
+            continue
+        raw: Any = json.loads(line)
+        record = TeacherDatasetRecord.model_validate(raw)
+        if (
+            record.split != split
+            or record.annotation_status != "proposed"
+            or record.teacher_id != "gpt-6"
+            or record.teacher_version != "gpt-6-prompt-v1"
+        ):
+            continue
+        row = {
+            "schema_version": 1,
+            "example_id": record.example_id,
+            "group_id": record.group_id,
+            "split": record.split,
+            "input_text": record.source_text,
+            "target": record.extraction.model_dump(mode="json", include={"entities", "claims"}),
+            "supervision_source": "teacher_generated",
+            "teacher_id": record.teacher_id,
+            "teacher_version": record.teacher_version,
+        }
+        exported.append(
+            json.dumps(
+                row,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        )
+
+    if not exported:
+        raise ValueError(f"no_gpt6_teacher_supervision_in_{split}_split")
+    return "\\n".join(exported) + "\\n"
+
