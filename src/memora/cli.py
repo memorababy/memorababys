@@ -14,13 +14,13 @@ from typing import Literal
 from memora.backup import BackupReport, create_backup, prune_backups, restore_backup, verify_backup
 from memora.clock import utc_timestamp
 from memora.config import Settings
-from memora.evaluation import evaluate_teacher_predictions
 from memora.claim_student import (
     claim_student_model_from_json,
     claim_student_model_to_json,
     evaluate_claim_student,
     train_claim_student,
 )
+from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
     RedactionError,
     execute_redaction,
