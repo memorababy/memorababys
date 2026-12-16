@@ -30,6 +30,7 @@ _TEACHER_VERSION = "gpt-6-prompt-v1"
 _SHA256_PATTERN = r"^[0-9a-f]{64}$"
 _ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
 _MAX_PROMPT_TASKS = 50
+_MAX_PROMPT_OFFSET = 10_000
 _MAX_PROMPT_BYTES = 5 * 1024 * 1024
 _MAX_CANDIDATE_BYTES = 5 * 1024 * 1024
 
@@ -186,6 +187,7 @@ def build_teacher_prompt_manifest(
     *,
     split: Literal["train", "validation", "test"],
     limit: int = 10,
+    offset: int = 0,
     reviewer_tokens: Mapping[str, str] | None = None,
 ) -> str:
     """Create a source-only GPT prompt manifest from pending records in one split."""
@@ -193,15 +195,21 @@ def build_teacher_prompt_manifest(
         raise ValueError("invalid_dataset_split")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_PROMPT_TASKS:
         raise ValueError("teacher_prompt_limit_must_be_between_1_and_50")
+    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= _MAX_PROMPT_OFFSET:
+        raise ValueError("teacher_prompt_offset_must_be_between_0_and_10000")
     tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
     validate_teacher_dataset_jsonl(dataset_content, tokens)
 
     selected: list[PromptTask] = []
+    pending_index = 0
     for line in split_jsonl_lines(dataset_content):
         if not line.strip():
             continue
         record = TeacherDatasetRecord.model_validate(_strict_json_object(line, error_code="dataset_invalid_json"))
         if record.split != split or record.annotation_status != "proposed":
+            continue
+        if pending_index < offset:
+            pending_index += 1
             continue
         selected.append(PromptTask(
             example_id=record.example_id,
@@ -210,6 +218,7 @@ def build_teacher_prompt_manifest(
             source_text=record.source_text,
             source_sha256=record.source_sha256,
         ))
+        pending_index += 1
         if len(selected) >= limit:
             break
 
