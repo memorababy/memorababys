@@ -2,7 +2,8 @@
 
 External models propose structured records. MEMORA validates their output against
 the source episode and stores it through the same deterministic claim pipeline.
-No provider SDK, network client, secret or model weight is bundled here.
+The optional DeepSeek adapter uses the standard-library HTTPS transport; no provider SDK,
+secret or model weight is bundled here.
 """
 from __future__ import annotations
 
