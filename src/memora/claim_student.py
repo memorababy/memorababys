@@ -1,0 +1,969 @@
+"""Conservative source-anchored relation student.
+
+This Phase 3B baseline learns exact, entity-anonymized source templates from
+teacher-generated train rows. Each structured claim decision is stored as a
+separate head. Unknown templates, ambiguous heads, literal objects, unresolved
+attributions and unsupported temporal spans abstain rather than being guessed.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from memora.claims import ClaimInput, ExtractionPayload
+from memora.extractors import ProviderOutput
+from memora.student import EntityStudentModel, load_teacher_supervision_jsonl, predict_entity_mentions
+from memora.teacher_dataset import TeacherExample, validate_extraction_payload
+
+_ALGORITHM = "source-anchored-structured-relation-templates-v1"
+_MODEL_MAX_BYTES = 10 * 1024 * 1024
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_TOKEN_RE = re.compile(r"<[^>]+>|\w+|[^\w\s]", re.UNICODE)
+_DATE_RE = re.compile(r"\b\d{4}(?:-\d{2}(?:-\d{2})?)?\b")
+_SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+|\r?\n+")
+_PRECISIONS = {"year", "month", "day", "instant", "approximate", "unknown"}
+_PREDICATE_OBJECT_KINDS = {
+    "lives_in": "entity",
+    "works_for": "entity",
+    "located_in": "entity",
+    "member_of": "entity",
+    "participated_in": "entity",
+    "related_to": "entity",
+    "has_attribute": "literal",
+}
+_FIELD_NAMES = (
+    "predicate_id",
+    "object_kind",
+    "assertion_mode",
+    "polarity",
+    "hedged",
+    "attribution_roles",
+    "valid_from",
+    "valid_to",
+    "time_notes",
+)
+_ASSERTION_MODES = {"stated", "reported", "believed", "hypothetical", "inferred"}
+_ATTRIBUTION_ACTS = {"said", "believes", "supposes"}
+
+
+@dataclass(frozen=True, slots=True)
+class _Mention:
+    ref: str
+    entity_type: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class RelationTemplate:
+    key: str
+    fields: dict[str, Any]
+    ambiguous_heads: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimStudentModel:
+    schema_version: int
+    algorithm: str
+    teacher_id: str
+    teacher_version: str
+    train_digest_sha256: str
+    training_example_ids: tuple[str, ...]
+    templates: dict[str, RelationTemplate]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimStudentTrainingResult:
+    model: ClaimStudentModel
+    validation_report: dict[str, Any]
+    validation_predictions_jsonl: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Candidate:
+    key: str
+    subject_ref: str
+    object_ref: str | None
+    sentence_start: int
+    sentence_end: int
+    sentence: str
+    other_refs: tuple[str, ...]
+
+
+def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate_json_object_key")
+        value[key] = item
+    return value
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"nonstandard_json_constant:{value}")
+
+
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in _SENTENCE_BREAK_RE.finditer(text):
+        end = match.start()
+        if text[start:end].strip():
+            spans.append((start, end))
+        start = match.end()
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return spans
+
+
+def _sentence_for_span(
+    spans: Sequence[tuple[int, int]],
+    start_char: int,
+    end_char: int,
+) -> tuple[int, int] | None:
+    for start, end in spans:
+        if start <= start_char and end_char <= end:
+            return start, end
+    return None
+
+
+def _mentions_from_entities(entities: Sequence[Mapping[str, Any]], text_length: int) -> list[_Mention]:
+    mentions: list[_Mention] = []
+    for entity in entities:
+        ref = entity.get("ref")
+        entity_type = entity.get("entity_type")
+        rows = entity.get("mentions", [])
+        if not isinstance(ref, str) or not ref or not isinstance(entity_type, str) or not entity_type:
+            continue
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            start, end = row.get("start_char"), row.get("end_char")
+            if (
+                isinstance(start, bool) or not isinstance(start, int)
+                or isinstance(end, bool) or not isinstance(end, int)
+                or start < 0 or end <= start or end > text_length
+            ):
+                continue
+            mentions.append(_Mention(ref, entity_type, start, end))
+    mentions.sort(key=lambda item: (item.start, item.end, item.ref))
+    return mentions
+
+
+def _other_entity_refs(
+    mentions: Sequence[_Mention],
+    subject_ref: str,
+    object_ref: str | None,
+) -> tuple[str, ...]:
+    first_seen: dict[str, int] = {}
+    for mention in mentions:
+        if mention.ref in {subject_ref, object_ref}:
+            continue
+        first_seen.setdefault(mention.ref, mention.start)
+    return tuple(sorted(first_seen, key=lambda ref: (first_seen[ref], ref)))
+
+
+def _template_key(
+    text: str,
+    sentence_start: int,
+    sentence_end: int,
+    mentions: Sequence[_Mention],
+    subject: _Mention,
+    object_mention: _Mention | None,
+) -> tuple[str, tuple[str, ...]] | None:
+    subject_ref = subject.ref
+    object_ref = object_mention.ref if object_mention is not None else None
+    other_refs = _other_entity_refs(mentions, subject_ref, object_ref)
+    other_index = {ref: index for index, ref in enumerate(other_refs)}
+    replacements: list[tuple[int, int, str]] = []
+
+    for mention in mentions:
+        if mention.start < sentence_start or mention.end > sentence_end:
+            continue
+        if (mention.start, mention.end, mention.ref) == (subject.start, subject.end, subject.ref):
+            marker = f"<SUBJECT:{mention.entity_type}>"
+        elif object_mention is not None and (
+            mention.start, mention.end, mention.ref
+        ) == (object_mention.start, object_mention.end, object_mention.ref):
+            marker = f"<OBJECT:{mention.entity_type}>"
+        else:
+            marker = f"<OTHER:{mention.entity_type}:{other_index[mention.ref]}>"
+        replacements.append((mention.start, mention.end, marker))
+
+    if not any(start == subject.start and end == subject.end for start, end, _ in replacements):
+        return None
+    if object_mention is not None and not any(
+        start == object_mention.start and end == object_mention.end
+        for start, end, _ in replacements
+    ):
+        return None
+
+    sentence = text[sentence_start:sentence_end]
+    for match in _DATE_RE.finditer(sentence):
+        absolute_start = sentence_start + match.start()
+        absolute_end = sentence_start + match.end()
+        if any(absolute_start < end and start < absolute_end for start, end, _ in replacements):
+            continue
+        replacements.append((absolute_start, absolute_end, "<DATE>"))
+
+    replacements.sort(key=lambda row: (row[0], row[1]))
+    cursor = sentence_start
+    pieces: list[str] = []
+    for start, end, marker in replacements:
+        if start < cursor:
+            return None
+        pieces.append(text[cursor:start])
+        pieces.append(marker)
+        cursor = end
+    pieces.append(text[cursor:sentence_end])
+    normalised = " ".join(
+        token if token.startswith("<") and token.endswith(">") else token.casefold()
+        for token in _TOKEN_RE.findall("".join(pieces))
+    )
+    if object_mention is None:
+        normalised += " <NO_OBJECT>"
+    return normalised, other_refs
+
+
+def _precision_for_value(value: str) -> str | None:
+    if re.fullmatch(r"\d{4}", value):
+        return "year"
+    if re.fullmatch(r"\d{4}-\d{2}", value):
+        return "month"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return "day"
+    if "T" in value:
+        return "instant"
+    return None
+
+
+def _date_index_for_value(sentence: str, value: str | None) -> int | None:
+    if value is None:
+        return None
+    matches = list(_DATE_RE.finditer(sentence))
+    for index, match in enumerate(matches):
+        if match.group(0) == value:
+            return index
+    return None
+
+
+def _string_leaves(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        return [item for child in value.values() for item in _string_leaves(child)]
+    if isinstance(value, list):
+        return [item for child in value for item in _string_leaves(child)]
+    return []
+
+
+def _time_notes_are_source_bound(notes: dict[str, Any] | None, sentence: str) -> bool:
+    if notes is None:
+        return True
+    return all(not leaf or leaf in sentence for leaf in _string_leaves(notes))
+
+
+def _attribution_roles(
+    claim: ClaimInput,
+    subject_ref: str,
+    object_ref: str | None,
+    other_refs: Sequence[str],
+) -> list[dict[str, str]] | None:
+    roles: list[dict[str, str]] = []
+    other_index = {ref: index for index, ref in enumerate(other_refs)}
+    for item in claim.evidence[0].attributions:
+        if item.entity_ref is None:
+            role = "outer"
+        elif item.entity_ref == subject_ref:
+            role = "subject"
+        elif item.entity_ref == object_ref:
+            role = "object"
+        elif item.entity_ref in other_index:
+            role = f"other:{other_index[item.entity_ref]}"
+        else:
+            return None
+        roles.append({"role": role, "act": item.act})
+    if claim.evidence[0].mode == "stated" and len(roles) != 1:
+        return None
+    if claim.evidence[0].mode == "reported" and len(roles) < 2:
+        return None
+    return roles
+
+
+def _decision_fields(
+    claim: ClaimInput,
+    sentence: str,
+    subject_ref: str,
+    object_ref: str | None,
+    other_refs: Sequence[str],
+) -> dict[str, Any] | None:
+    evidence = claim.evidence[0]
+    roles = _attribution_roles(claim, subject_ref, object_ref, other_refs)
+    if roles is None:
+        return None
+
+    valid_from_precision = claim.valid_from_precision or (
+        _precision_for_value(claim.valid_from) if claim.valid_from is not None else None
+    )
+    valid_to_precision = claim.valid_to_precision or (
+        _precision_for_value(claim.valid_to) if claim.valid_to is not None else None
+    )
+    if claim.valid_from is not None and valid_from_precision is None:
+        return None
+    if claim.valid_to is not None and valid_to_precision is None:
+        return None
+
+    from_index = _date_index_for_value(sentence, claim.valid_from)
+    to_index = _date_index_for_value(sentence, claim.valid_to)
+    if claim.valid_from is not None and from_index is None:
+        return None
+    if claim.valid_to is not None and to_index is None:
+        return None
+    if not _time_notes_are_source_bound(evidence.time_notes, sentence):
+        return None
+
+    return {
+        "predicate_id": claim.predicate_id,
+        "object_kind": "entity" if claim.object_entity_ref is not None else "literal",
+        "assertion_mode": evidence.mode,
+        "polarity": claim.polarity,
+        "hedged": evidence.hedged,
+        "attribution_roles": roles,
+        "valid_from": {
+            "present": claim.valid_from is not None,
+            "date_index": from_index,
+            "precision": valid_from_precision,
+        },
+        "valid_to": {
+            "present": claim.valid_to is not None,
+            "date_index": to_index,
+            "precision": valid_to_precision,
+        },
+        "time_notes": evidence.time_notes,
+    }
+
+
+def _training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any]]]:
+    text = example.input_text
+    target = example.target
+    entity_rows = target["entities"]
+    mentions = _mentions_from_entities(entity_rows, len(text))
+    sentence_spans = _sentence_spans(text)
+    by_ref = {str(entity["ref"]): entity for entity in entity_rows}
+    rows: list[tuple[str, dict[str, Any]]] = []
+
+    for raw_claim in target["claims"]:
+        claim = ClaimInput.model_validate(raw_claim)
+        if claim.predicate_id not in _PREDICATE_OBJECT_KINDS:
+            continue
+        subject_row = by_ref.get(claim.subject_ref)
+        object_row = by_ref.get(claim.object_entity_ref) if claim.object_entity_ref is not None else None
+        if subject_row is None or (claim.object_entity_ref is not None and object_row is None):
+            continue
+
+        for evidence in claim.evidence:
+            containing = _sentence_for_span(sentence_spans, evidence.start_char, evidence.end_char)
+            if containing is None:
+                continue
+            sentence_start, sentence_end = containing
+            sentence = text[sentence_start:sentence_end]
+            fields = _decision_fields(
+                claim,
+                sentence,
+                claim.subject_ref,
+                claim.object_entity_ref,
+                _other_entity_refs(
+                    [item for item in mentions if sentence_start <= item.start and item.end <= sentence_end],
+                    claim.subject_ref,
+                    claim.object_entity_ref,
+                ),
+            )
+            if fields is None:
+                continue
+            in_sentence = [
+                item for item in mentions
+                if sentence_start <= item.start and item.end <= sentence_end
+            ]
+            subject_mentions = [item for item in in_sentence if item.ref == claim.subject_ref]
+            object_mentions = (
+                [item for item in in_sentence if item.ref == claim.object_entity_ref]
+                if claim.object_entity_ref is not None else [None]
+            )
+            if not subject_mentions or not object_mentions:
+                continue
+            for subject in subject_mentions:
+                for object_mention in object_mentions:
+                    keyed = _template_key(
+                        text, sentence_start, sentence_end, in_sentence, subject, object_mention
+                    )
+                    if keyed is None:
+                        continue
+                    key, other_refs = keyed
+                    # Recompute attribution roles with the exact entity context encoded by this key.
+                    row_fields = _decision_fields(
+                        claim, sentence, claim.subject_ref, claim.object_entity_ref, other_refs
+                    )
+                    if row_fields is not None:
+                        rows.append((key, row_fields))
+    return rows
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _merge_template(key: str, rows: Sequence[dict[str, Any]]) -> RelationTemplate:
+    fields: dict[str, Any] = {}
+    ambiguous: list[str] = []
+    for field in _FIELD_NAMES:
+        encoded = {_canonical_json(row[field]) for row in rows}
+        if len(encoded) == 1:
+            fields[field] = rows[0][field]
+        else:
+            fields[field] = None
+            ambiguous.append(field)
+    return RelationTemplate(key=key, fields=fields, ambiguous_heads=tuple(ambiguous))
+
+
+def _make_candidate(
+    text: str,
+    sentence_start: int,
+    sentence_end: int,
+    mentions: Sequence[_Mention],
+    subject: _Mention,
+    object_mention: _Mention | None,
+) -> _Candidate | None:
+    sentence = text[sentence_start:sentence_end]
+    keyed = _template_key(
+        text, sentence_start, sentence_end, mentions, subject, object_mention
+    )
+    if keyed is None:
+        return None
+    key, other_refs = keyed
+    return _Candidate(
+        key=key,
+        subject_ref=subject.ref,
+        object_ref=object_mention.ref if object_mention is not None else None,
+        sentence_start=sentence_start,
+        sentence_end=sentence_end,
+        sentence=sentence,
+        other_refs=other_refs,
+    )
+
+
+def _resolve_attributions(
+    role_rows: Any,
+    subject_ref: str,
+    object_ref: str,
+    other_refs: Sequence[str],
+) -> list[dict[str, Any]] | None:
+    if not isinstance(role_rows, list):
+        return None
+    resolved: list[dict[str, Any]] = []
+    for item in role_rows:
+        if not isinstance(item, dict) or set(item) != {"role", "act"}:
+            return None
+        role, act = item["role"], item["act"]
+        if role == "outer":
+            entity_ref = None
+        elif role == "subject":
+            entity_ref = subject_ref
+        elif role == "object":
+            entity_ref = object_ref
+        elif isinstance(role, str) and role.startswith("other:"):
+            try:
+                index = int(role.split(":", 1)[1])
+            except ValueError:
+                return None
+            if index < 0 or index >= len(other_refs):
+                return None
+            entity_ref = other_refs[index]
+        else:
+            return None
+        if act not in _ATTRIBUTION_ACTS:
+            return None
+        resolved.append({"entity_ref": entity_ref, "act": act})
+    return resolved
+
+
+def _resolve_temporal_fields(
+    fields: Mapping[str, Any],
+    sentence: str,
+) -> dict[str, Any] | None:
+    dates = [match.group(0) for match in _DATE_RE.finditer(sentence)]
+    result: dict[str, Any] = {}
+    for field_name in ("valid_from", "valid_to"):
+        decision = fields.get(field_name)
+        if not isinstance(decision, dict) or set(decision) != {"present", "date_index", "precision"}:
+            return None
+        if not decision["present"]:
+            if decision["date_index"] is not None or decision["precision"] is not None:
+                return None
+            continue
+        index = decision["date_index"]
+        precision = decision["precision"]
+        if (
+            isinstance(index, bool) or not isinstance(index, int)
+            or index < 0 or index >= len(dates)
+            or precision not in _PRECISIONS
+        ):
+            return None
+        result[field_name] = dates[index]
+        result[f"{field_name}_precision"] = precision
+    return result
+
+
+def _valid_time_notes(notes: Any, sentence: str) -> bool:
+    if notes is None:
+        return True
+    if not isinstance(notes, dict):
+        return False
+    return _time_notes_are_source_bound(notes, sentence)
+
+
+def predict_relation_claims(
+    text: str,
+    entities: Sequence[Mapping[str, Any]],
+    model: ClaimStudentModel,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Predict only exact source-template matches; all unsupported paths abstain."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 100_000 or "\x00" in text:
+        raise ValueError("claim_student_source_text_invalid")
+    mentions = _mentions_from_entities(entities, len(text))
+    sentence_spans = _sentence_spans(text)
+    claims: list[dict[str, Any]] = []
+    abstentions = {
+        "unseen_template": 0,
+        "ambiguous_template_head": 0,
+        "literal_object_decoder_unavailable": 0,
+        "unsupported_predicate_or_object_kind": 0,
+        "unresolved_attribution": 0,
+        "unresolved_temporal_value": 0,
+        "question_sentence": 0,
+    }
+    seen: set[str] = set()
+
+    for sentence_start, sentence_end in sentence_spans:
+        sentence = text[sentence_start:sentence_end]
+        if "?" in sentence:
+            abstentions["question_sentence"] += 1
+            continue
+        in_sentence = [
+            item for item in mentions
+            if sentence_start <= item.start and item.end <= sentence_end
+        ]
+        for subject in in_sentence:
+            # Single-entity candidates train the object-kind head. Literal values are
+            # deliberately not synthesized by this baseline, so a match abstains.
+            literal_candidate = _make_candidate(
+                text, sentence_start, sentence_end, in_sentence, subject, None
+            )
+            if literal_candidate is not None:
+                literal_template = model.templates.get(literal_candidate.key)
+                if literal_template is None:
+                    abstentions["unseen_template"] += 1
+                elif "object_kind" in literal_template.ambiguous_heads:
+                    abstentions["ambiguous_template_head"] += 1
+                elif literal_template.fields.get("object_kind") == "literal":
+                    abstentions["literal_object_decoder_unavailable"] += 1
+
+            for object_mention in in_sentence:
+                if object_mention.ref == subject.ref:
+                    continue
+                candidate = _make_candidate(
+                    text, sentence_start, sentence_end, in_sentence, subject, object_mention
+                )
+                if candidate is None:
+                    continue
+                template = model.templates.get(candidate.key)
+                if template is None:
+                    abstentions["unseen_template"] += 1
+                    continue
+                if template.ambiguous_heads:
+                    abstentions["ambiguous_template_head"] += 1
+                    continue
+                fields = template.fields
+                if fields.get("object_kind") == "literal":
+                    abstentions["literal_object_decoder_unavailable"] += 1
+                    continue
+                predicate_id = fields.get("predicate_id")
+                if (
+                    fields.get("object_kind") != "entity"
+                    or predicate_id not in _PREDICATE_OBJECT_KINDS
+                    or _PREDICATE_OBJECT_KINDS.get(str(predicate_id)) != "entity"
+                ):
+                    abstentions["unsupported_predicate_or_object_kind"] += 1
+                    continue
+                mode = fields.get("assertion_mode")
+                polarity = fields.get("polarity")
+                hedged = fields.get("hedged")
+                if mode not in _ASSERTION_MODES or polarity not in {"affirmed", "negated"} or not isinstance(hedged, bool):
+                    abstentions["ambiguous_template_head"] += 1
+                    continue
+
+                other_refs = candidate.other_refs
+                attributions = _resolve_attributions(
+                    fields.get("attribution_roles"),
+                    candidate.subject_ref,
+                    candidate.object_ref or "",
+                    other_refs,
+                )
+                if attributions is None:
+                    abstentions["unresolved_attribution"] += 1
+                    continue
+                if mode == "stated" and len(attributions) != 1:
+                    abstentions["unresolved_attribution"] += 1
+                    continue
+                if mode == "reported" and len(attributions) < 2:
+                    abstentions["unresolved_attribution"] += 1
+                    continue
+
+                temporal = _resolve_temporal_fields(fields, sentence)
+                if temporal is None or not _valid_time_notes(fields.get("time_notes"), sentence):
+                    abstentions["unresolved_temporal_value"] += 1
+                    continue
+
+                evidence: dict[str, Any] = {
+                    "start_char": candidate.sentence_start,
+                    "end_char": candidate.sentence_end,
+                    "quote": candidate.sentence,
+                    "mode": mode,
+                    "hedged": hedged,
+                    # Fixed placeholder, intentionally not calibrated as a probability.
+                    "extraction_confidence": 0.5,
+                    "attributions": attributions,
+                }
+                if fields.get("time_notes") is not None:
+                    evidence["time_notes"] = fields["time_notes"]
+                claim: dict[str, Any] = {
+                    "subject_ref": candidate.subject_ref,
+                    "predicate_id": predicate_id,
+                    "object_entity_ref": candidate.object_ref,
+                    "polarity": polarity,
+                    "evidence": [evidence],
+                }
+                claim.update(temporal)
+                signature = _canonical_json(claim)
+                if signature not in seen:
+                    seen.add(signature)
+                    claims.append(claim)
+
+    # Re-validate references, schema, offsets and exact quotes at the model boundary.
+    payload = ExtractionPayload(
+        extractor_name="memora.student.relation",
+        extractor_version="relation-template-v1",
+        entities=[dict(item) for item in entities],
+        claims=claims,
+    )
+    validate_extraction_payload(text, payload)
+    return claims, abstentions
+
+
+def _claim_signature(claim: Mapping[str, Any]) -> str:
+    evidence_rows = claim.get("evidence", [])
+    evidence = evidence_rows[0] if isinstance(evidence_rows, list) and evidence_rows else {}
+    value = {
+        "subject_ref": claim.get("subject_ref"),
+        "predicate_id": claim.get("predicate_id"),
+        "object_entity_ref": claim.get("object_entity_ref"),
+        "object_value": claim.get("object_value"),
+        "polarity": claim.get("polarity", "affirmed"),
+        "valid_from": claim.get("valid_from"),
+        "valid_from_precision": claim.get("valid_from_precision"),
+        "valid_to": claim.get("valid_to"),
+        "valid_to_precision": claim.get("valid_to_precision"),
+        "mode": evidence.get("mode") if isinstance(evidence, Mapping) else None,
+        "hedged": evidence.get("hedged") if isinstance(evidence, Mapping) else None,
+        "attributions": evidence.get("attributions") if isinstance(evidence, Mapping) else None,
+        "time_notes": evidence.get("time_notes") if isinstance(evidence, Mapping) else None,
+    }
+    return _canonical_json(value)
+
+
+def evaluate_claim_student(
+    model: ClaimStudentModel,
+    dataset_content: str,
+    *,
+    expected_split: str,
+) -> tuple[dict[str, Any], str]:
+    """Evaluate only on validation, using teacher entity spans to isolate relation agreement."""
+    if expected_split != "validation":
+        raise ValueError("claim_student_evaluation_validation_only_until_design_frozen")
+    examples = load_teacher_supervision_jsonl(dataset_content, expected_split="validation")
+    true_positive = false_positive = false_negative = 0
+    literal_gold = predicted_total = 0
+    predictions: list[str] = []
+    source_quote_checks = 0
+    abstention_totals: dict[str, int] = defaultdict(int)
+
+    for example in examples:
+        teacher_entities = example.target["entities"]
+        predicted, abstentions = predict_relation_claims(example.input_text, teacher_entities, model)
+        for key, count in abstentions.items():
+            abstention_totals[key] += count
+        predicted_total += len(predicted)
+        gold_entity_claims = [
+            claim for claim in example.target["claims"]
+            if claim.get("object_entity_ref") is not None
+            and claim.get("predicate_id") in _PREDICATE_OBJECT_KINDS
+            and _PREDICATE_OBJECT_KINDS[str(claim.get("predicate_id"))] == "entity"
+        ]
+        literal_gold += sum(
+            1 for claim in example.target["claims"]
+            if claim.get("object_entity_ref") is None and claim.get("object_value") is not None
+        )
+        gold_signatures = {_claim_signature(claim) for claim in gold_entity_claims}
+        predicted_signatures = {_claim_signature(claim) for claim in predicted}
+        true_positive += len(gold_signatures & predicted_signatures)
+        false_positive += len(predicted_signatures - gold_signatures)
+        false_negative += len(gold_signatures - predicted_signatures)
+        for claim in predicted:
+            evidence = claim["evidence"][0]
+            source_quote_checks += int(
+                example.input_text[evidence["start_char"]:evidence["end_char"]] == evidence["quote"]
+            )
+        predictions.append(json.dumps({
+            "example_id": example.example_id,
+            "extraction": {"entities": teacher_entities, "claims": predicted},
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False))
+
+    precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
+    recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    report = {
+        "split": "validation",
+        "examples": len(examples),
+        "supervision_source": "teacher_generated",
+        "entity_input": "teacher_entity_mentions_for_relation_isolation",
+        "gold_entity_object_claims": true_positive + false_negative,
+        "gold_literal_object_claims_abstained": literal_gold,
+        "predicted_claims": predicted_total,
+        "claim_structure": {
+            "true_positive": true_positive,
+            "false_positive": false_positive,
+            "false_negative": false_negative,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+        },
+        "source_quote_exact_match_checks": source_quote_checks,
+        "abstentions": dict(sorted(abstention_totals.items())),
+        "interpretation": (
+            "Teacher agreement only, isolated with teacher-provided entity spans. "
+            "GPT-generated targets are unsigned proposals, not human-verified gold. "
+            "The exact-template student abstains on unseen or ambiguous patterns and "
+            "does not resolve coreference. Literal object values are not generated."
+        ),
+    }
+    return report, "\n".join(predictions) + "\n"
+
+
+def train_claim_student(
+    train_content: str,
+    validation_content: str,
+) -> ClaimStudentTrainingResult:
+    """Train templates on train only; validation is evaluation-only and test is not read."""
+    train = load_teacher_supervision_jsonl(train_content, expected_split="train")
+    validation = load_teacher_supervision_jsonl(validation_content, expected_split="validation")
+    train_ids = {item.example_id for item in train}
+    validation_ids = {item.example_id for item in validation}
+    train_groups = {item.group_id for item in train}
+    validation_groups = {item.group_id for item in validation}
+    if train_ids & validation_ids:
+        raise ValueError("claim_student_example_leakage_across_train_validation")
+    if train_groups & validation_groups:
+        raise ValueError("claim_student_group_leakage_across_train_validation")
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for example in train:
+        for key, fields in _training_rows(example):
+            grouped[key].append(fields)
+    if not grouped:
+        raise ValueError("claim_student_has_no_source_anchored_training_templates")
+    templates = {
+        key: _merge_template(key, rows)
+        for key, rows in sorted(grouped.items())
+    }
+    model = ClaimStudentModel(
+        schema_version=1,
+        algorithm=_ALGORITHM,
+        teacher_id="gpt-6",
+        teacher_version="gpt-6-prompt-v1",
+        train_digest_sha256=hashlib.sha256(train_content.encode("utf-8")).hexdigest(),
+        training_example_ids=tuple(item.example_id for item in train),
+        templates=templates,
+    )
+    report, predictions = evaluate_claim_student(model, validation_content, expected_split="validation")
+    report["training_examples"] = len(train)
+    report["training_templates"] = len(templates)
+    report["training_claim_templates"] = sum(len(_training_rows(item)) for item in train)
+    return ClaimStudentTrainingResult(model, report, predictions)
+
+
+def claim_student_model_to_json(model: ClaimStudentModel) -> str:
+    payload = {
+        "schema_version": model.schema_version,
+        "algorithm": model.algorithm,
+        "teacher_id": model.teacher_id,
+        "teacher_version": model.teacher_version,
+        "train_digest_sha256": model.train_digest_sha256,
+        "training_example_ids": list(model.training_example_ids),
+        "templates": {
+            key: {"fields": row.fields, "ambiguous_heads": list(row.ambiguous_heads)}
+            for key, row in sorted(model.templates.items())
+        },
+    }
+    try:
+        content = _canonical_json(payload) + "\n"
+    except (TypeError, ValueError) as exc:
+        raise ValueError("claim_student_model_not_serializable") from exc
+    if len(content.encode("utf-8")) > _MODEL_MAX_BYTES:
+        raise ValueError("claim_student_model_exceeds_10_mib")
+    return content
+
+
+def claim_student_model_from_json(content: str) -> ClaimStudentModel:
+    if not isinstance(content, str):
+        raise ValueError("claim_student_model_must_be_text")
+    try:
+        encoded = content.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("claim_student_model_must_be_utf8") from exc
+    if len(encoded) > _MODEL_MAX_BYTES:
+        raise ValueError("claim_student_model_exceeds_10_mib")
+    try:
+        payload = json.loads(
+            content,
+            object_pairs_hook=_strict_object,
+            parse_constant=_reject_json_constant,
+        )
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ValueError("claim_student_model_invalid_json") from exc
+    required = {
+        "schema_version", "algorithm", "teacher_id", "teacher_version",
+        "train_digest_sha256", "training_example_ids", "templates",
+    }
+    if not isinstance(payload, dict) or set(payload) != required:
+        raise ValueError("claim_student_model_invalid_shape")
+    if payload["schema_version"] != 1 or isinstance(payload["schema_version"], bool) or payload["algorithm"] != _ALGORITHM:
+        raise ValueError("claim_student_model_unsupported_version")
+    if payload["teacher_id"] != "gpt-6" or payload["teacher_version"] != "gpt-6-prompt-v1":
+        raise ValueError("claim_student_model_untrusted_teacher")
+    if not isinstance(payload["train_digest_sha256"], str) or not _SHA256_RE.fullmatch(payload["train_digest_sha256"]):
+        raise ValueError("claim_student_model_training_digest_invalid")
+    ids = payload["training_example_ids"]
+    if (
+        not isinstance(ids, list) or not ids
+        or any(not isinstance(item, str) or not item for item in ids)
+        or len(ids) != len(set(ids))
+    ):
+        raise ValueError("claim_student_model_training_examples_invalid")
+    raw_templates = payload["templates"]
+    if not isinstance(raw_templates, dict) or not raw_templates or len(raw_templates) > 10_000:
+        raise ValueError("claim_student_model_templates_invalid")
+
+    templates: dict[str, RelationTemplate] = {}
+    for key, raw in raw_templates.items():
+        if not isinstance(key, str) or not key or len(key) > 20_000:
+            raise ValueError("claim_student_model_template_key_invalid")
+        if not isinstance(raw, dict) or set(raw) != {"fields", "ambiguous_heads"}:
+            raise ValueError("claim_student_model_template_invalid")
+        fields = raw["fields"]
+        ambiguous = raw["ambiguous_heads"]
+        if not isinstance(fields, dict) or set(fields) != set(_FIELD_NAMES):
+            raise ValueError("claim_student_model_template_fields_invalid")
+        if not isinstance(ambiguous, list) or any(item not in _FIELD_NAMES for item in ambiguous):
+            raise ValueError("claim_student_model_ambiguous_heads_invalid")
+        if len(ambiguous) != len(set(ambiguous)):
+            raise ValueError("claim_student_model_ambiguous_heads_invalid")
+        if fields["object_kind"] not in {"entity", "literal", None}:
+            raise ValueError("claim_student_model_object_kind_invalid")
+        if fields["predicate_id"] is not None and (
+            not isinstance(fields["predicate_id"], str)
+            or fields["predicate_id"] not in _PREDICATE_OBJECT_KINDS
+        ):
+            raise ValueError("claim_student_model_predicate_invalid")
+        if fields["assertion_mode"] is not None and fields["assertion_mode"] not in _ASSERTION_MODES:
+            raise ValueError("claim_student_model_assertion_mode_invalid")
+        if fields["polarity"] is not None and fields["polarity"] not in {"affirmed", "negated"}:
+            raise ValueError("claim_student_model_polarity_invalid")
+        if fields["hedged"] is not None and not isinstance(fields["hedged"], bool):
+            raise ValueError("claim_student_model_hedged_invalid")
+        roles = fields["attribution_roles"]
+        if roles is not None:
+            if not isinstance(roles, list):
+                raise ValueError("claim_student_model_attribution_roles_invalid")
+            for role in roles:
+                if (
+                    not isinstance(role, dict) or set(role) != {"role", "act"}
+                    or not isinstance(role["role"], str)
+                    or not (
+                        role["role"] in {"outer", "subject", "object"}
+                        or re.fullmatch(r"other:\\d+", role["role"])
+                    )
+                    or role["act"] not in _ATTRIBUTION_ACTS
+                ):
+                    raise ValueError("claim_student_model_attribution_roles_invalid")
+        for field_name in ("valid_from", "valid_to"):
+            decision = fields[field_name]
+            if (
+                not isinstance(decision, dict)
+                or set(decision) != {"present", "date_index", "precision"}
+                or not isinstance(decision["present"], bool)
+            ):
+                raise ValueError("claim_student_model_temporal_head_invalid")
+            if decision["present"]:
+                if (
+                    isinstance(decision["date_index"], bool)
+                    or not isinstance(decision["date_index"], int)
+                    or decision["date_index"] < 0
+                    or decision["precision"] not in _PRECISIONS
+                ):
+                    raise ValueError("claim_student_model_temporal_head_invalid")
+            elif decision["date_index"] is not None or decision["precision"] is not None:
+                raise ValueError("claim_student_model_temporal_head_invalid")
+        if fields["time_notes"] is not None and not isinstance(fields["time_notes"], dict):
+            raise ValueError("claim_student_model_time_notes_invalid")
+        try:
+            _canonical_json(fields)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("claim_student_model_template_not_json") from exc
+        templates[key] = RelationTemplate(key, fields, tuple(ambiguous))
+
+    return ClaimStudentModel(
+        schema_version=1,
+        algorithm=_ALGORITHM,
+        teacher_id="gpt-6",
+        teacher_version="gpt-6-prompt-v1",
+        train_digest_sha256=payload["train_digest_sha256"],
+        training_example_ids=tuple(ids),
+        templates=templates,
+    )
+
+
+class LocalRelationStudentProvider:
+    """Opt-in entity-plus-relation provider; relation predictions abstain by default."""
+
+    @property
+    def provider_id(self) -> str:
+        return "local-relation-student"
+
+    def __init__(self, entity_model: EntityStudentModel, claim_model: ClaimStudentModel) -> None:
+        self._entity_model = entity_model
+        self._claim_model = claim_model
+
+    def extract(self, text: str) -> ProviderOutput:
+        entities = predict_entity_mentions(text, self._entity_model)
+        claims, _ = predict_relation_claims(text, entities, self._claim_model)
+        return ProviderOutput(
+            extractor_name="memora.student.relation",
+            extractor_version="relation-template-v1",
+            structured_output={"entities": entities, "claims": claims},
+        )
