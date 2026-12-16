@@ -24,9 +24,9 @@ from memora.redaction import (
     write_redaction_ledger,
 )
 from memora.startup import initialize
-from memora.student import evaluate_entity_student, student_model_from_json, student_model_to_json, train_entity_student
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
+from memora.student import evaluate_entity_student, student_model_from_json, student_model_to_json, train_entity_student
 from memora.teacher_dataset import (
     export_accepted_teacher_data_jsonl,
     export_teacher_supervision_jsonl,

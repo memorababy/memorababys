@@ -4,9 +4,9 @@ import os
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Generator, Iterator
-from pathlib import Path
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
+from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Annotated, Any, Literal
 
@@ -43,8 +43,8 @@ from memora.semantic import (
 )
 from memora.startup import initialize
 from memora.storage.db import connect
-from memora.student import LocalEntityStudentProvider, student_model_from_json
 from memora.storage.integrity import check_database
+from memora.student import LocalEntityStudentProvider, student_model_from_json
 
 MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024
 

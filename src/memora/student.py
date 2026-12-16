@@ -527,7 +527,11 @@ def student_model_from_json(content: str) -> EntityStudentModel:
     }
     if not isinstance(payload, dict) or set(payload) != required:
         raise ValueError("student_model_invalid_shape")
-    if payload["schema_version"] != 1 or payload["algorithm"] != _MODEL_ALGORITHM:
+    if (
+        isinstance(payload["schema_version"], bool)
+        or payload["schema_version"] != 1
+        or payload["algorithm"] != _MODEL_ALGORITHM
+    ):
         raise ValueError("student_model_unsupported_version")
     if payload["teacher_id"] != "gpt-6" or payload["teacher_version"] != "gpt-6-prompt-v1":
         raise ValueError("student_model_untrusted_teacher")
