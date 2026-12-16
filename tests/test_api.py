@@ -124,7 +124,6 @@ def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
         assert replay.json()["extraction_run_id"] == first.json()["extraction_run_id"]
 
 
-
 def test_api_retrieve_returns_episode_context(tmp_path):
     settings = _settings(database_path=tmp_path / "retrieve.sqlite3", namespace="api-retrieve")
     with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
@@ -293,7 +292,6 @@ def test_api_enforces_maximum_in_flight_connections(tmp_path, monkeypatch):
             assert second.json()["detail"] == {"code": "capacity_exceeded"}
             release.set()
             assert first.result(timeout=5).status_code == 200
-
 
 
 def test_provider_extract_endpoint_validates_and_stores_adapter_output(tmp_path):
@@ -479,3 +477,49 @@ def test_request_body_middleware_rejects_ambiguous_content_length():
 
     assert sent[0]["status"] == 400
     assert b"invalid_content_length" in sent[1]["body"]
+
+
+def test_api_bc_retrieves_semantic_fragment_and_stores_messy_paragraph(tmp_path):
+    class FixedEmbedder:
+        model_id = "api-test-4d-v1"
+
+        def embed(self, texts):
+            return [
+                (1.0, 0.0, 0.0, 0.0)
+                if any(term in text.casefold() for term in ("dog", "canine", "puppy"))
+                else (0.0, 1.0, 0.0, 0.0)
+                for text in texts
+            ]
+
+    settings = _settings(database_path=tmp_path / "bc-api.sqlite3", namespace="api-bc")
+    embedder = FixedEmbedder()
+    with TestClient(
+        create_app(settings, embedding_provider=embedder),
+        headers={"X-Memora-API-Key": API_TOKEN},
+    ) as client:
+        old = client.post(
+            "/v1/ingest",
+            json={"text": "Alex adopted a dog from the shelter."},
+        )
+        assert old.status_code == 201
+        old_id = old.json()["episode_id"]
+
+        messy = (
+            'No bro, that is unrelated. '
+            '"I grab a stick and throw it near the canine." '
+            'Hey guys relax. "Gabe Newell is the goat."'
+        )
+        response = client.post(
+            "/v1/bc",
+            json={"text": messy, "limit": 10, "max_hops": 2},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["stored"] is True
+        assert payload["episode_id"] != old_id
+        assert payload["semantic_enabled"] is True
+        assert any(
+            item["memory_type"] == "episode" and item["memory_id"] == old_id
+            for item in payload["related"]
+        )
+        assert payload["elapsed_ms"] >= 0

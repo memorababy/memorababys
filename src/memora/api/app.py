@@ -1,5 +1,6 @@
 """Small FastAPI wrapper around MEMORA's deterministic storage operations."""
 import json
+import os
 import sqlite3
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -11,7 +12,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from memora.bc import bc_text
 from memora.claims import ExtractionPayload, store_extraction
+from memora.clock import utc_timestamp
 from memora.config import Settings
 from memora.extractors import (
     ExtractionProvider,
@@ -21,6 +24,13 @@ from memora.extractors import (
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
 from memora.redaction import RedactionError, execute_redaction, finalize_redaction_scrub, plan_redaction
 from memora.retrieve import retrieve_text
+from memora.semantic import (
+    EmbeddingProvider,
+    MiniLMOnnxEmbedder,
+    index_episode_claim_embeddings,
+    index_episode_embeddings,
+    semantic_query_chunks,
+)
 from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
@@ -132,11 +142,23 @@ class IngestRequest(BaseModel):
 class RetrieveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    query: str = Field(min_length=1, max_length=2_000)
+    query: str = Field(min_length=1, max_length=100_000)
     limit: int = Field(default=10, ge=1, le=50, strict=True)
     max_hops: int = Field(default=1, ge=0, le=2, strict=True)
     occurred_after: AwareDatetime | None = None
     occurred_before: AwareDatetime | None = None
+
+
+class BCRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=100_000)
+    store_input: bool = True
+    run_extraction: bool = False
+    extraction: ExtractionPayload | None = None
+    limit: int = Field(default=10, ge=1, le=50, strict=True)
+    max_hops: int = Field(default=2, ge=0, le=2, strict=True)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class RedactionPlanRequest(BaseModel):
@@ -220,6 +242,7 @@ def _authenticated_redaction_operator(settings: Settings, authorization: str | N
 def create_app(
     settings: Settings | None = None,
     extraction_provider: ExtractionProvider | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
 ) -> FastAPI:
     active = settings or Settings.from_env()
 
@@ -300,6 +323,14 @@ def create_app(
                 language=request.language,
                 metadata=request.metadata,
             )
+            if embedding_provider is not None:
+                try:
+                    index_episode_embeddings(
+                        connection, active, result.episode_id, embedding_provider, created_at=utc_timestamp()
+                    )
+                except Exception:
+                    # Optional vectors can be rebuilt with the semantic-index CLI.
+                    pass
         except IngestConflict as exc:
             raise HTTPException(status_code=409, detail={"code": "ingest_conflict"}) from exc
         except ValueError as exc:
@@ -326,6 +357,17 @@ def create_app(
             if str(exc) == "episode_not_found":
                 raise HTTPException(status_code=404, detail={"code": "episode_not_found"}) from exc
             raise HTTPException(status_code=422, detail={"code": "invalid_extraction_request"}) from exc
+        if embedding_provider is not None:
+            try:
+                index_episode_embeddings(
+                    connection, active, episode_id, embedding_provider, created_at=utc_timestamp()
+                )
+                index_episode_claim_embeddings(
+                    connection, active, episode_id, embedding_provider, created_at=utc_timestamp()
+                )
+            except Exception:
+                # The original extraction is already safely committed; the derived index can be rebuilt.
+                pass
         response.status_code = 201 if result.created else 200
         return ExtractionResponse(
             extraction_run_id=result.extraction_run_id,
@@ -362,6 +404,18 @@ def create_app(
                 raise HTTPException(status_code=422, detail={"code": exc.code}) from exc
         finally:
             provider_in_flight.release()
+        if embedding_provider is not None:
+            try:
+                with connect(active.database_path, active) as index_connection:
+                    index_episode_embeddings(
+                        index_connection, active, episode_id, embedding_provider, created_at=utc_timestamp()
+                    )
+                    index_episode_claim_embeddings(
+                        index_connection, active, episode_id, embedding_provider, created_at=utc_timestamp()
+                    )
+            except Exception:
+                # Semantic indexes are rebuildable and must not invalidate stored source evidence.
+                pass
         response.status_code = 201 if result.extraction.created else 200
         return ProviderExtractionResponse(
             extraction_run_id=result.extraction.extraction_run_id,
@@ -378,6 +432,16 @@ def create_app(
         connection: ConnectionDependency,
     ) -> dict[str, Any]:
         try:
+            query_embeddings = None
+            if embedding_provider is not None:
+                try:
+                    query_chunks = semantic_query_chunks(request.query)
+                    query_embeddings = embedding_provider.embed(query_chunks)
+                    if len(query_embeddings) != len(query_chunks):
+                        raise ValueError("embedding provider returned the wrong number of query vectors")
+                except Exception:
+                    # Semantic search is optional; lexical/graph recall remains available.
+                    query_embeddings = None
             result = retrieve_text(
                 connection,
                 active,
@@ -386,10 +450,40 @@ def create_app(
                 max_hops=request.max_hops,
                 occurred_after=request.occurred_after,
                 occurred_before=request.occurred_before,
+                query_embeddings=query_embeddings,
+                embedding_model_id=(
+                    embedding_provider.model_id if query_embeddings is not None and embedding_provider is not None else None
+                ),
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail={"code": "invalid_retrieval_request"}) from exc
         return asdict(result)
+
+    @app.post("/v1/bc")
+    def bc_endpoint(
+        request: BCRequest,
+        _api_access: ApiAccess,
+        connection: ConnectionDependency,
+    ) -> dict[str, Any]:
+        try:
+            result = bc_text(
+                connection,
+                active,
+                request.text,
+                embedder=embedding_provider,
+                extraction_provider=extraction_provider,
+                extraction=request.extraction,
+                run_extraction=request.run_extraction,
+                store_input=request.store_input,
+                limit=request.limit,
+                max_hops=request.max_hops,
+                idempotency_key=request.idempotency_key,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_bc_request"}) from exc
+        except ExtractionProviderError as exc:
+            raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
+        return result.to_dict()
 
     @app.post("/v1/redactions")
     def create_redaction_plan(
@@ -476,4 +570,11 @@ def create_app(
     return app
 
 
-app = create_app()
+def _default_embedding_provider() -> EmbeddingProvider | None:
+    if os.environ.get("MEMORA_SEMANTIC_ENABLED", "0").strip() != "1":
+        return None
+    # Load and warm the pinned local ONNX model before the server starts accepting requests.
+    return MiniLMOnnxEmbedder(intra_op_threads=2)
+
+
+app = create_app(embedding_provider=_default_embedding_provider())

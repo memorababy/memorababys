@@ -62,7 +62,7 @@ jobs:
           migration_dir = files("memora").joinpath("storage", "migrations")
           packaged = {item.name for item in migration_dir.iterdir() if item.name.endswith(".sql")}
           expected = {f"{index:04d}_{name}.sql" for index, name in enumerate(
-              ("initial", "seed_predicates", "extraction_payload_hash", "entity_name_search", "redaction_execution"),
+              ("initial", "seed_predicates", "extraction_payload_hash", "entity_name_search", "redaction_execution", "associative_semantic_memory"),
               start=1,
           )}
           missing = expected - packaged

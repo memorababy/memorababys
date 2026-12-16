@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from memora.backup import BackupReport, create_backup, prune_backups, restore_backup, verify_backup
+from memora.clock import utc_timestamp
 from memora.config import Settings
 from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
@@ -78,6 +79,12 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--dataset", type=Path, required=True)
     evaluate.add_argument("--predictions", type=Path, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), required=True)
+
+    semantic_index = subparsers.add_parser(
+        "semantic-index",
+        help="download/warm MiniLM and index existing episode segments and claim renderings",
+    )
+    semantic_index.add_argument("--limit", type=int, default=1_000, help="maximum episodes to scan (1-20000)")
 
     plan = subparsers.add_parser("redaction-plan", help="create a non-destructive redaction plan")
     plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
@@ -319,6 +326,28 @@ def main() -> int:
     settings = Settings.from_env()
     database_path = args.database or settings.database_path
     try:
+        if args.command == "semantic-index":
+            from memora.semantic import MiniLMOnnxEmbedder, index_all_missing_embeddings
+
+            initialize(database_path, settings)
+            embedder = MiniLMOnnxEmbedder(intra_op_threads=2)
+            with connect(database_path, settings) as connection:
+                index_report = index_all_missing_embeddings(
+                    connection,
+                    settings,
+                    embedder,
+                    created_at=utc_timestamp(),
+                    episode_limit=args.limit,
+                )
+                integrity_report = check_database(connection)
+            print(json.dumps({
+                "status": "ok" if integrity_report.ok else "integrity_failed",
+                "model_id": embedder.model_id,
+                "index": index_report,
+                "integrity": {"ok": integrity_report.ok, "problems": list(integrity_report.problems)},
+            }, indent=2))
+            return 0 if integrity_report.ok else 1
+
         if args.command == "backup-create":
             initialize(database_path, settings)
             backup_report = create_backup(database_path, args.directory, settings)

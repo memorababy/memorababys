@@ -21,7 +21,8 @@ The long-term goal is independent extraction from arbitrary text. The current re
 - **Mention:** a span in an episode that names an entity.
 - **Claim:** a structured statement about a subject, predicate and object, with polarity and validity time.
 - **Evidence:** the exact source span supporting a claim, with extractor, attribution and assertion mode.
-- **Links:** explicit history or derivation connections between claims, plus explicit identity and origin decisions.
+- **Links:** explicit history/derivation connections, deterministic contextual claim associations, identity decisions and origin decisions.
+- **Embeddings:** optional model-versioned vectors attached to segments and claims. They are derived data and cascade with their source records.
 
 ## Non-negotiable rules
 
@@ -41,9 +42,11 @@ The long-term goal is independent extraction from arbitrary text. The current re
 - Python 3.11+ and SQLite 3.37+ with FTS5.
 - One database file with namespace isolation.
 - Standard-library `sqlite3`, WAL mode, private database/sidecar paths, and numbered SQL migrations whose applied SQL is SHA-256 checked for drift.
-- SQLite full-text search over segments, claim renderings and entity aliases. Search channels are fused with deterministic Reciprocal Rank Fusion; graph expansion follows only explicit `same_as`, `derived_from` and `supersedes` links, with a hard depth/candidate limit.
-- The lexical retriever is not semantic search. Neural embeddings and extraction adapters remain replaceable and deferred.
-- Embeddings and neural adapters are deferred until benchmarks demonstrate a need.
+- SQLite full-text search over segments, claim renderings and entity aliases. Search channels are fused with deterministic Reciprocal Rank Fusion.
+- Optional semantic search uses a quantized 384-dimensional MiniLM ONNX encoder, eight indexed random-projection buckets per vector, neighbor-bucket probing and cosine reranking of bounded candidates.
+- Paragraph queries are split into at most eight sentence/quote fragments and embedded independently before candidates are combined.
+- Typed associations connect claims sharing resolved entity IDs. They are contextual edges, not identity merges.
+- Semantic vectors are replaceable derived data; SQLite remains the source of truth. Lexical retrieval works without the model.
 - SQLite is embedded in the MEMORA process; there is no separate database service.
 - The HTTP API rejects bodies larger than 5 MiB, counts streamed bodies, and bounds concurrent request buffering. Provider inference uses separate bounded capacity and does not hold a database connection while a provider waits or runs.
 
@@ -53,7 +56,8 @@ The foundation milestones below are implemented in `main` and covered by the Pyt
 
 - Storage, migrations, startup checks, text ingestion, idempotency and provenance.
 - Structured claim/evidence validation, exact offsets, attribution, temporal precision and interval ordering.
-- Lexical retrieval, bounded explicit graph expansion, evidence return and occurrence-time filters.
+- Hybrid lexical retrieval, optional semantic retrieval, typed association expansion, evidence return and occurrence-time filters.
+- Combined `BC` operation retrieves related memories before it persists the new paragraph, with optional extraction and bounded semantic indexing.
 - Two-person redaction planning/approval, SQLite secure deletion, WAL truncation finalization, and hash-chained ledger replay for backups.
 - Verified no-clobber backups/restores, retention pruning, strict API authentication, request-size/concurrency limits, and provider-neutral extraction adapters.
 - Signed teacher review, accepted-only train/validation/test export, leakage checks and student-evaluation metrics.
@@ -85,6 +89,8 @@ The `sources` table can contain sensitive names, external references and metadat
 4. **Retrieve — complete:** lexical indexed search, entity-name lookup, bounded explicit-link expansion, deterministic rank fusion, evidence return and occurrence-time filters.
 5. **Redaction — implemented:** two-phase plan/approval, dependency-aware scrubbing, secure-delete/WAL finalization, integrity verification and external hash-chained backup-ledger replay. Real data remains blocked pending explicit approval.
 6. **Measure and harden — implemented:** bounded API concurrency and request bodies, metadata/memory limits, synthetic load benchmarks, regression checks, backups, recovery and release documentation.
-7. **External extractor adapter — implemented:** provider-neutral contract, strict JSON validation, exact-span validation, per-instance cooldown pool and configurable provider injection. Neural model selection, student architecture and training remain deferred.
+7. **External extractor adapter — implemented:** provider-neutral contract, strict JSON validation, exact-span validation, per-instance cooldown pool and configurable provider injection.
+8. **Associative/semantic retrieval — implemented in this feature:** deterministic claim associations, model-versioned vector storage, indexed LSH candidate generation and optional quantized MiniLM.
+9. **Combined BC operation — implemented in this feature:** paragraph-level retrieval plus persistence, with optional extraction. The extractor and learned retrieval ranker still require model/data work.
 
 Only synthetic invented data may be used until the real-data gate is signed off.

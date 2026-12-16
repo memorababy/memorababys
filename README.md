@@ -4,7 +4,7 @@
 
 ## Current status
 
-The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. The synthetic corpus currently contains 50 teacher-proposed examples; all remain pending review, so there are zero approved training labels. The teacher prompt and evaluator are implemented, but no MEMORA student weights have been trained and no semantic embedding model is selected. Training is deliberately gated on independently reviewed labels and held-out evaluation.
+The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. This feature adds optional quantized MiniLM ONNX embeddings, model-versioned vector storage, bounded semantic candidate retrieval, deterministic claim associations and a combined `POST /v1/bc` operation. The synthetic extraction corpus still has 50 teacher proposals and zero approved labels; no extraction student or learned retrieval ranker has been trained. MiniLM is an embedding encoder, not a fact-extraction model.
 
 ## Requirements
 
@@ -27,6 +27,9 @@ Activate the environment, then install the project:
 source .venv/bin/activate
 
 pip install -e ".[dev]"
+
+# Optional local semantic retrieval encoder
+pip install -e ".[semantic]"
 ```
 
 Initialize a local database (it creates `data/memora.sqlite3`):
@@ -69,7 +72,8 @@ The current HTTP routes are:
 - `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
 - `POST /v1/episodes/{episode_id}/extract` — call an injected provider adapter; returns 503 if no provider is configured.
-- `POST /v1/retrieve` — return lexical episode/claim matches with source evidence and bounded explicit-link expansion.
+- `POST /v1/retrieve` — return lexical matches plus optional semantic matches and bounded relationship expansion.
+- `POST /v1/bc` — retrieve related context from a paragraph before storing the paragraph; accepts optional validated extraction JSON or an explicitly enabled extractor.
 - `POST /v1/redactions` — create a non-destructive redaction plan. The requester identity is derived from an operator bearer token.
 - `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, authenticated as a different configured operator.
 
@@ -89,7 +93,7 @@ The ASGI layer caps request bodies at 5 MiB before authentication and JSON valid
 
 See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
 
-Retrieval is lexical (SQLite FTS5) plus bounded expansion over explicit identity and claim links; it does not perform semantic embedding search. The retrieval response's `expansion_truncated` flag is true when a direct candidate seed or graph-expansion limit omitted additional candidates. Treat a true value as an incomplete search, not as a confidence score.
+Retrieval combines SQLite FTS5, optional MiniLM semantic vectors and bounded explicit relationship expansion. `BC` retrieves before storing its incoming paragraph, so it cannot return itself as a match. It independently embeds up to eight sentence/quoted fragments to handle multi-topic and run-on input. Its relevance values are relative rank scores, not probabilities or factual confidence. See [model setup](models/README.md) and [the performance budget](docs/performance-budget.md).
 
 Provider adapters implement the provider-neutral `ExtractionProvider` protocol. `ProviderPool` rotates across up to 32 uniquely identified instances and enforces a per-instance cooldown (60 seconds by default). The HTTP extraction route opens short-lived database connections before and after inference, so provider network latency and cooldown waits do not occupy database concurrency slots. Adapter implementations must still enforce their own network timeouts and protect provider credentials; no provider SDK or secret is bundled.
 

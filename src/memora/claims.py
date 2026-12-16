@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from memora.associations import associate_claims_for_run
 from memora.clock import Clock, utc_timestamp
 from memora.config import Settings
 from memora.ids import new_id
@@ -624,6 +625,9 @@ def store_extraction(
                    WHERE id = ?""",
                 (recorded_at, _canonical_json({"reason": "client_extractor_used"}), row["id"]),
             )
+
+        # The graph edges are deterministic contextual associations, never identity merges.
+        associate_claims_for_run(connection, settings, run_id, recorded_at)
 
         stats = {
             "entities_created": created_entities,
