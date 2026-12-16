@@ -654,3 +654,51 @@ def test_cli_teacher_prompt_and_import_never_overwrite_existing_files(tmp_path, 
     assert main() == 2
     assert json.loads(capsys.readouterr().err)["code"] == "teacher_prompt_failed"
     assert output_path.read_text(encoding="utf-8") == original_output
+
+def test_cli_teacher_prompt_offset_selects_next_pending_batch(tmp_path, monkeypatch, capsys):
+    records = []
+    for index in range(3):
+        source_text = f"Synthetic prompt sample {index}."
+        records.append({
+            "schema_version": 1,
+            "example_id": f"cli-prompt-{index}",
+            "group_id": f"cli-prompt-group-{index}",
+            "split": "train",
+            "synthetic": True,
+            "source_text": source_text,
+            "source_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+            "teacher_id": "initial-proposal",
+            "teacher_version": "seed-v1",
+            "annotation_status": "proposed",
+            "review": None,
+            "extraction": {
+                "extractor_name": "seed.teacher",
+                "extractor_version": "seed-v1",
+                "entities": [],
+                "claims": [],
+            },
+        })
+
+    dataset_path = tmp_path / "proposed.jsonl"
+    dataset_path.write_text(
+        "".join(json.dumps(record) + chr(10) for record in records),
+        encoding="utf-8",
+    )
+    manifest_path = tmp_path / "batch-002.json"
+    monkeypatch.setattr("sys.argv", [
+        "memora",
+        "teacher-data-prompt",
+        "--input", str(dataset_path),
+        "--output", str(manifest_path),
+        "--split", "train",
+        "--offset", "1",
+        "--limit", "1",
+    ])
+
+    assert main() == 0
+    report = json.loads(capsys.readouterr().out)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert report["offset"] == 1
+    assert report["tasks"] == 1
+    assert [task["example_id"] for task in manifest["tasks"]] == ["cli-prompt-1"]
+
