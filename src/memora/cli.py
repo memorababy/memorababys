@@ -623,21 +623,21 @@ def main() -> int:
 
     if args.command == "claim-student-train":
         try:
-            result = train_claim_student(
+            claim_result = train_claim_student(
                 args.train.read_text(encoding="utf-8"),
                 args.validation.read_text(encoding="utf-8"),
             )
             _publish_student_outputs({
-                args.model_output: claim_student_model_to_json(result.model),
-                args.validation_predictions: result.validation_predictions_jsonl,
-                args.validation_report: json.dumps(result.validation_report, ensure_ascii=False, indent=2) + "\n",
+                args.model_output: claim_student_model_to_json(claim_result.model),
+                args.validation_predictions: claim_result.validation_predictions_jsonl,
+                args.validation_report: json.dumps(claim_result.validation_report, ensure_ascii=False, indent=2) + "\n",
             })
             print(json.dumps({
                 "status": "ok",
-                "algorithm": result.model.algorithm,
-                "training_examples": len(result.model.training_example_ids),
-                "training_templates": len(result.model.templates),
-                "validation_examples": result.validation_report["examples"],
+                "algorithm": claim_result.model.algorithm,
+                "training_examples": len(claim_result.model.training_example_ids),
+                "training_templates": len(claim_result.model.templates),
+                "validation_examples": claim_result.validation_report["examples"],
                 "validation_report": str(args.validation_report),
             }, indent=2))
             return 0
@@ -649,9 +649,9 @@ def main() -> int:
 
     if args.command == "claim-student-evaluate":
         try:
-            model = claim_student_model_from_json(args.model.read_text(encoding="utf-8"))
+            claim_model = claim_student_model_from_json(args.model.read_text(encoding="utf-8"))
             report, predictions = evaluate_claim_student(
-                model, args.dataset.read_text(encoding="utf-8"), expected_split=args.split
+                claim_model, args.dataset.read_text(encoding="utf-8"), expected_split=args.split
             )
             _publish_student_outputs({
                 args.predictions: predictions,
