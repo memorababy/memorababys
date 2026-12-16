@@ -747,8 +747,8 @@ def create_app(
                         caller_id=_api_access,
                         idempotency_key=request.idempotency_key,
                     )
-                    extraction_run_id = None
-                    extraction_stats = None
+                    extraction_run_id: str | None = None
+                    extraction_stats: dict[str, Any] | None = None
                     extraction_status = "not_requested"
                     if request.extraction is not None:
                         extraction_result = store_extraction(
