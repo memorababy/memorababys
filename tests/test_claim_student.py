@@ -360,47 +360,73 @@ def test_unicode_source_offsets_are_python_character_offsets():
     assert unicode_text[evidence["start_char"]:evidence["end_char"]] == evidence["quote"]
 
 
-def test_ambiguous_decision_heads_abstain_independently():
-    def relation_row(example_id: str, group_id: str, text: str, subject: str, org: str, polarity: str) -> dict:
-        subject_ref = subject.casefold().replace(" ", "_")
-        object_ref = org.casefold().replace(" ", "_")
-        entities = _entities(text, (subject_ref, "person", subject, 0), (object_ref, "organization", org, 0))
-        claim = _claim(
-            text, subject_ref=subject_ref, predicate_id="works_for",
-            object_entity_ref=object_ref, polarity=polarity,
-        )
-        return _row(example_id, group_id, "train", text, entities, [claim])
-
-    train_content = _jsonl(
-        relation_row("tr-1", "g-1", "Ada works for Acme Labs.", "Ada", "Acme Labs", "affirmed"),
-        relation_row("tr-2", "g-2", "Mira works for Nova Labs.", "Mira", "Nova Labs", "negated"),
-        relation_row("tr-3", "g-3", "In 2020, Alex moved to Oslo.", "Alex", "Oslo", "affirmed"),
-        relation_row("tr-4", "g-4", "In 2020, Ben moved to Paris.", "Ben", "Paris", "affirmed"),
+def test_ambiguous_mandatory_head_abstains():
+    train_text_a = "Ada works for Acme Labs."
+    train_entities_a = _entities(
+        train_text_a, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0)
     )
-    # Rebuild the last two targets with a temporal field on only one row, preserving the
-    # same date-normalized template so only the temporal head becomes ambiguous.
-    rows = [json.loads(line) for line in train_content.splitlines()]
-    rows[2]["target"]["claims"][0]["predicate_id"] = "lives_in"
-    rows[2]["target"]["claims"][0]["valid_from"] = "2020"
-    rows[2]["target"]["claims"][0]["valid_from_precision"] = "year"
-    rows[3]["target"]["claims"][0]["predicate_id"] = "lives_in"
-    rows[3]["target"]["claims"][0]["object_entity_ref"] = "paris"
-    rows[3]["target"]["claims"][0]["polarity"] = "affirmed"
-    rows[3]["target"]["claims"][0].pop("valid_from", None)
-    rows[3]["target"]["claims"][0].pop("valid_from_precision", None)
-    # Use separate date-normalized relation rows only after keeping the mandatory heads stable.
-    # An ambiguous polarity is required to suppress only the polarity-conflicted template.
+    train_claim_a = _claim(
+        train_text_a, subject_ref="ada", predicate_id="works_for",
+        object_entity_ref="acme", polarity="affirmed",
+    )
+    train_text_b = "Mira works for Nova Labs."
+    train_entities_b = _entities(
+        train_text_b, ("mira", "person", "Mira", 0), ("nova", "organization", "Nova Labs", 0)
+    )
+    train_claim_b = _claim(
+        train_text_b, subject_ref="mira", predicate_id="works_for",
+        object_entity_ref="nova", polarity="negated",
+    )
+    train = _jsonl(
+        _row("tr-1", "g-1", "train", train_text_a, train_entities_a, [train_claim_a]),
+        _row("tr-2", "g-2", "train", train_text_b, train_entities_b, [train_claim_b]),
+    )
     validation_text = "Kai works for Cedar Group."
     validation_entities = _entities(
         validation_text, ("kai", "person", "Kai", 0), ("cedar", "organization", "Cedar Group", 0)
     )
-    validation_content = _jsonl(_row(
+    validation = _jsonl(_row(
         "va-1", "g-validation", "validation", validation_text, validation_entities, []
     ))
-    model_result = train_claim_student(train_content, validation_content)
-    claims, abstentions = predict_relation_claims(validation_text, validation_entities, model_result.model)
+    model = train_claim_student(train, validation).model
+    claims, abstentions = predict_relation_claims(validation_text, validation_entities, model)
     assert claims == []
     assert abstentions["ambiguous_template_head"] >= 1
+
+
+def test_ambiguous_temporal_head_abstains_without_dropping_relation():
+    first_text = "In 2020, Alex moved to Oslo."
+    first_entities = _entities(
+        first_text, ("alex", "person", "Alex", 0), ("oslo", "place", "Oslo", 0)
+    )
+    first_claim = _claim(
+        first_text, subject_ref="alex", predicate_id="lives_in",
+        object_entity_ref="oslo", valid_from="2020",
+    )
+    second_text = "In 2020, Ben moved to Paris."
+    second_entities = _entities(
+        second_text, ("ben", "person", "Ben", 0), ("paris", "place", "Paris", 0)
+    )
+    second_claim = _claim(
+        second_text, subject_ref="ben", predicate_id="lives_in", object_entity_ref="paris"
+    )
+    train = _jsonl(
+        _row("tr-1", "g-1", "train", first_text, first_entities, [first_claim]),
+        _row("tr-2", "g-2", "train", second_text, second_entities, [second_claim]),
+    )
+    validation_text = "In 2024, Mira moved to Berlin."
+    validation_entities = _entities(
+        validation_text, ("mira", "person", "Mira", 0), ("berlin", "place", "Berlin", 0)
+    )
+    validation = _jsonl(_row(
+        "va-1", "g-validation", "validation", validation_text, validation_entities, []
+    ))
+    model = train_claim_student(train, validation).model
+    claims, abstentions = predict_relation_claims(validation_text, validation_entities, model)
+    assert len(claims) == 1
+    assert claims[0]["predicate_id"] == "lives_in"
+    assert "valid_from" not in claims[0]
+    assert abstentions["unresolved_temporal_value"] == 0
 
 
 def test_model_serialization_and_malformed_entity_refs_fail_closed():
