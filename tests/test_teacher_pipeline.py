@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from memora.teacher_dataset import validate_teacher_dataset_jsonl
 from memora.teacher_pipeline import build_teacher_prompt_manifest, import_teacher_proposals_jsonl
 
 
