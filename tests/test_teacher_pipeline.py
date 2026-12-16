@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -281,3 +282,43 @@ def test_teacher_import_rejects_modified_prompt_instructions():
 
     with pytest.raises(ValueError, match="teacher_manifest_instructions_mismatch"):
         import_teacher_proposals_jsonl(dataset, json.dumps(manifest), _candidate(record))
+
+
+
+def test_gpt6_batch_001_imports_against_first_five_train_prompt_tasks():
+    repository_root = Path(__file__).resolve().parents[1]
+    dataset_path = repository_root / "training" / "seed" / "proposed.jsonl"
+    candidates_path = (
+        repository_root / "training" / "teacher_runs" / "batch-001" / "gpt6-candidates.jsonl"
+    )
+    dataset_content = dataset_path.read_text(encoding="utf-8")
+    candidates_content = candidates_path.read_text(encoding="utf-8")
+    manifest = build_teacher_prompt_manifest(
+        dataset_content,
+        split="train",
+        limit=5,
+    )
+
+    output, summary = import_teacher_proposals_jsonl(
+        dataset_content,
+        manifest,
+        candidates_content,
+    )
+    updated_records = [
+        json.loads(line)
+        for line in output.splitlines()
+        if line.strip()
+    ]
+    updated_by_id = {record["example_id"]: record for record in updated_records}
+
+    assert summary["imported"] == 5
+    assert summary["records"] == 50
+    assert summary["proposed"] == 50
+    assert summary["accepted"] == 0
+    assert summary["training_eligible"] == 0
+    for example_id in ("seed-001", "seed-002", "seed-003", "seed-005", "seed-007"):
+        record = updated_by_id[example_id]
+        assert record["teacher_id"] == "gpt-6"
+        assert record["teacher_version"] == "gpt-6-prompt-v1"
+        assert record["annotation_status"] == "proposed"
+        assert record["review"] is None
