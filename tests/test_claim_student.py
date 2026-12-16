@@ -334,6 +334,73 @@ def test_same_name_entities_keep_distinct_local_references_and_unicode_offsets()
     assert claims == []
 
 
+def test_unicode_source_offsets_are_python_character_offsets():
+    train_text = "Ada works for Acme Labs."
+    train_entities = _entities(
+        train_text, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0)
+    )
+    train_claim = _claim(
+        train_text, subject_ref="ada", predicate_id="works_for", object_entity_ref="acme"
+    )
+    unicode_text = "Élodie works for Société."
+    unicode_entities = _entities(
+        unicode_text, ("elodie", "person", "Élodie", 0), ("societe", "organization", "Société", 0)
+    )
+    unicode_claim = _claim(
+        unicode_text, subject_ref="elodie", predicate_id="works_for", object_entity_ref="societe"
+    )
+    result, _, _ = _train_and_validation(
+        train_text, train_entities, [train_claim],
+        unicode_text, unicode_entities, [unicode_claim],
+    )
+    predicted = json.loads(result.validation_predictions_jsonl)["extraction"]["claims"][0]
+    evidence = predicted["evidence"][0]
+    assert evidence["start_char"] == 0
+    assert evidence["end_char"] == len(unicode_text)
+    assert unicode_text[evidence["start_char"]:evidence["end_char"]] == evidence["quote"]
+
+
+def test_ambiguous_decision_heads_abstain_independently():
+    def relation_row(example_id: str, group_id: str, text: str, subject: str, org: str, polarity: str) -> dict:
+        entities = _entities(text, (subject.casefold(), "person", subject, 0), (org.casefold(), "organization", org, 0))
+        claim = _claim(
+            text, subject_ref=subject.casefold(), predicate_id="works_for",
+            object_entity_ref=org.casefold(), polarity=polarity,
+        )
+        return _row(example_id, group_id, "train", text, entities, [claim])
+
+    train_content = _jsonl(
+        relation_row("tr-1", "g-1", "Ada works for Acme Labs.", "Ada", "Acme Labs", "affirmed"),
+        relation_row("tr-2", "g-2", "Mira works for Nova Labs.", "Mira", "Nova Labs", "negated"),
+        relation_row("tr-3", "g-3", "In 2020, Alex moved to Oslo.", "Alex", "Oslo", "affirmed"),
+        relation_row("tr-4", "g-4", "In 2020, Ben moved to Paris.", "Ben", "Paris", "affirmed"),
+    )
+    # Rebuild the last two targets with a temporal field on only one row, preserving the
+    # same date-normalized template so only the temporal head becomes ambiguous.
+    rows = [json.loads(line) for line in train_content.splitlines()]
+    rows[2]["target"]["claims"][0]["predicate_id"] = "lives_in"
+    rows[2]["target"]["claims"][0]["valid_from"] = "2020"
+    rows[2]["target"]["claims"][0]["valid_from_precision"] = "year"
+    rows[3]["target"]["claims"][0]["predicate_id"] = "lives_in"
+    rows[3]["target"]["claims"][0]["object_entity_ref"] = "paris"
+    rows[3]["target"]["claims"][0]["polarity"] = "affirmed"
+    rows[3]["target"]["claims"][0].pop("valid_from", None)
+    rows[3]["target"]["claims"][0].pop("valid_from_precision", None)
+    # Use separate date-normalized relation rows only after keeping the mandatory heads stable.
+    # An ambiguous polarity is required to suppress only the polarity-conflicted template.
+    validation_text = "Kai works for Cedar Group."
+    validation_entities = _entities(
+        validation_text, ("kai", "person", "Kai", 0), ("cedar", "organization", "Cedar Group", 0)
+    )
+    validation_content = _jsonl(_row(
+        "va-1", "g-validation", "validation", validation_text, validation_entities, []
+    ))
+    model_result = train_claim_student(train_content, validation_content)
+    claims, abstentions = predict_relation_claims(validation_text, validation_entities, model_result.model)
+    assert claims == []
+    assert abstentions["ambiguous_template_head"] >= 1
+
+
 def test_model_serialization_and_malformed_entity_refs_fail_closed():
     text = "Ada works for Acme Labs."
     entities = _entities(text, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0))
