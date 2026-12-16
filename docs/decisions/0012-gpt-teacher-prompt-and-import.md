@@ -25,3 +25,6 @@ The teacher step becomes reproducible and auditable without coupling MEMORA to a
 ## Batch pagination
 
 The prompt builder accepts a bounded `offset` over pending proposals in the selected split. The offset is applied to eligible pending records in dataset order, not physical JSONL line numbers. The manifest still binds the exact complete dataset digest and each selected task's source hash and identity, so pagination does not weaken stale-input or cross-task checks.
+## Teacher-supervision export
+
+The imported GPT-6 records remain `annotation_status=proposed` and carry no human review signature. A separate `teacher-data-export-candidates` command may export only records with `teacher_id=gpt-6` and `teacher_version=gpt-6-prompt-v1`, with explicit `supervision_source=teacher_generated` provenance. This enables teacher-student distillation without converting model output into human-approved gold labels. The existing `teacher-data-export` command remains restricted to signed, human-accepted records. Student validation/test scores against the teacher exports measure agreement with that teacher, not objective factual correctness.
