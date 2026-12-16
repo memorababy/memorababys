@@ -73,9 +73,22 @@ The current HTTP routes are:
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
 - `POST /v1/episodes/{episode_id}/extract` — call the configured DeepSeek provider pool or an injected adapter; returns 503 if extraction is not configured.
 - `POST /v1/retrieve` — return lexical matches plus optional semantic matches and bounded relationship expansion.
-- `POST /v1/bc` — retrieve related context before storing the paragraph; accepts optional validated extraction JSON or explicitly requested configured extraction.
+- `POST /v1/bc` — store the paragraph, then retrieve related context from the updated database the paragraph; accepts optional validated extraction JSON or explicitly requested configured extraction.
 - `POST /v1/redactions` — create a non-destructive redaction plan. The requester identity is derived from an operator bearer token.
 - `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, authenticated as a different configured operator.
+
+## Portable SQLite state handoff
+
+The \`/v1/state/*\` routes implement the caller-owned database contract. The caller passes the returned \`database_state\` value to the next operation; these routes do not silently fall back to the server's configured database.
+
+- \`POST /v1/state/retrieve\` requires both \`text\` and a non-empty \`database_state\`. Missing state is rejected; a valid SQLite database with no episodes in the selected namespace returns \`409 database_empty\`.
+- \`POST /v1/state/ingest\` accepts \`text\` and an optional \`database_state\`. Without state, MEMORA creates and initializes a new SQLite database. With state, it restores that database. Both paths ingest the text and return the updated \`database_state\`.
+- \`POST /v1/state/bc\` with only \`text\` creates a database, ingests the text and returns the database without retrieval. With \`text\` plus \`database_state\`, it ingests first, retrieves from the updated database (so the new episode can be returned), and returns both the updated database and related context as \`related\` plus \`related_text\`.
+
+**State format:** \`database_state\` is an opaque base64 encoding of a SQLite database image produced by MEMORA. It is not a SQL script and MEMORA never executes caller-supplied SQL statements. The image is capped at 3 MiB before base64 encoding, then checked for SQLite integrity, migration compatibility and MEMORA invariants before use. The API request-body limit remains 5 MiB.
+
+A state image contains the database's complete memory corpus: original episode text, metadata, claims, evidence and any derived indexes/embeddings. Treat it as sensitive as the underlying database. The portable routes are intended for caller-managed handoff; use the existing server-managed \`/v1/ingest\`, \`/v1/retrieve\` and \`/v1/bc\` routes when the service should retain one configured database between calls. All current data routes remain synthetic-only.
+
 
 The ASGI layer caps request bodies at 5 MiB before authentication and JSON validation, counts streamed/chunked bodies, rejects ambiguous Content-Length framing, and bounds concurrent body buffering to twice the configured database in-flight limit. This is a payload and memory bound, not a substitute for reverse-proxy rate limiting, TLS, request timeouts, or network-level denial-of-service protection.
 
@@ -93,7 +106,7 @@ The ASGI layer caps request bodies at 5 MiB before authentication and JSON valid
 
 See [the architecture baseline](docs/architecture.md). The original text is preserved as an episode; later extracted claims must retain exact evidence spans, attribution, origin and time. New claims extend history rather than overwriting it. Search and neural capabilities are replaceable adapters.
 
-Retrieval combines SQLite FTS5, optional MiniLM semantic vectors and bounded explicit relationship expansion. `BC` retrieves before storing its incoming paragraph, so it cannot return itself as a match. It independently embeds up to eight sentence/quoted fragments to handle multi-topic and run-on input. Its relevance values are relative rank scores, not probabilities or factual confidence. See [model setup](models/README.md) and [the performance budget](docs/performance-budget.md).
+Retrieval combines SQLite FTS5, optional MiniLM semantic vectors and bounded explicit relationship expansion. `BC` stores its incoming paragraph before retrieval, so the new episode is eligible to appear in the returned context. It independently embeds up to eight sentence/quoted fragments to handle multi-topic and run-on input. Its relevance values are relative rank scores, not probabilities or factual confidence. See [model setup](models/README.md) and [the performance budget](docs/performance-budget.md).
 
 Provider adapters implement the provider-neutral `ExtractionProvider` protocol. MEMORA includes an optional standard-library DeepSeek Chat Completions adapter. Configure `MEMORA_DEEPSEEK_API_KEYS` as a JSON object mapping opaque provider IDs to API keys; the default model is `deepseek-flash`, and `MEMORA_DEEPSEEK_MODEL`, `MEMORA_DEEPSEEK_BASE_URL`, `MEMORA_DEEPSEEK_TIMEOUT_SECONDS`, `MEMORA_DEEPSEEK_MAX_TOKENS` and `MEMORA_DEEPSEEK_COOLDOWN_SECONDS` can override its defaults. The default API app leaves extraction disabled when no key map is configured. Store these values in the process environment or a secret manager, never in Git or SQLite. **Privacy boundary:** when extraction is explicitly requested, the complete source episode text is sent to the configured DeepSeek endpoint. Do not enable this for confidential or personal content unless that external processing is approved for the data. `ProviderPool` rotates across up to 32 uniquely identified instances and enforces a per-instance cooldown (60 seconds by default). The HTTP extraction and BC routes open short-lived database connections before and after inference, so provider network latency and cooldown waits do not occupy database concurrency slots. DeepSeek JSON mode is followed by MEMORA's own strict schema/evidence validation; valid JSON alone does not establish factual correctness.
 
