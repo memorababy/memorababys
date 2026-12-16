@@ -6,8 +6,8 @@ import base64
 import binascii
 import hashlib
 import sqlite3
-from contextlib import contextmanager
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 from memora.config import Settings
 from memora.storage.db import connect
