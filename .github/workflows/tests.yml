@@ -171,6 +171,80 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  claim-student-package:
+    needs: teacher-data-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install MEMORA
+        run: python -m pip install -e .
+      - name: Download the verified GPT-6 teacher dataset
+        uses: actions/download-artifact@v7
+        with:
+          name: gpt6-teacher-distillation-data
+          path: artifacts/teacher
+      - name: Train Phase 3B relation student and evaluate only on validation
+        run: |
+          mkdir -p artifacts/claim-student
+          memora claim-student-train \
+            --train artifacts/teacher/gpt6-train-distillation.jsonl \
+            --validation artifacts/teacher/gpt6-validation-reference.jsonl \
+            --model-output artifacts/claim-student/relation-student-v1.json \
+            --validation-predictions artifacts/claim-student/gpt6-validation-predictions.jsonl \
+            --validation-report artifacts/claim-student/gpt6-validation-report.json
+      - name: Verify validation-only provenance and exact source evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("artifacts/claim-student/gpt6-validation-report.json").read_text(encoding="utf-8"))
+          if report["split"] != "validation" or report["examples"] != 10:
+              raise SystemExit("relation student must evaluate exactly the 10 validation examples")
+          if report["training_examples"] != 30 or report["supervision_source"] != "teacher_generated":
+              raise SystemExit("unexpected training count or supervision provenance")
+          references = {
+              row["example_id"]: row
+              for row in (
+                  json.loads(line)
+                  for line in Path("artifacts/teacher/gpt6-validation-reference.jsonl").read_text(encoding="utf-8").splitlines()
+                  if line.strip()
+              )
+          }
+          predictions = [
+              json.loads(line)
+              for line in Path("artifacts/claim-student/gpt6-validation-predictions.jsonl").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+          if len(predictions) != 10 or {row["example_id"] for row in predictions} != set(references):
+              raise SystemExit("relation student predictions do not match validation IDs")
+          quote_checks = 0
+          for row in predictions:
+              if set(row) != {"example_id", "extraction"} or set(row["extraction"]) != {"entities", "claims"}:
+                  raise SystemExit("unexpected prediction schema")
+              source = references[row["example_id"]]["input_text"]
+              for claim in row["extraction"]["claims"]:
+                  for evidence in claim["evidence"]:
+                      start, end = evidence["start_char"], evidence["end_char"]
+                      if start < 0 or end <= start or end > len(source) or source[start:end] != evidence["quote"]:
+                          raise SystemExit("relation student produced non-extractive evidence")
+                      quote_checks += 1
+          if quote_checks != report["source_quote_exact_match_checks"]:
+              raise SystemExit("report quote-check count does not match prediction evidence")
+          print("Phase 3B: 30 train rows, 10 validation rows, exact source evidence verified; test split untouched.")
+          PY
+      - name: Upload Phase 3B relation student and validation report
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpt6-relation-student-phase3b
+          path: artifacts/claim-student/
+          if-no-files-found: error
+          retention-days: 30
+
   full-benchmark:
     runs-on: ubuntu-latest
     steps:
