@@ -95,6 +95,39 @@ jobs:
           memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-train-distillation.jsonl --split train
           memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-validation-reference.jsonl --split validation
           memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-test-reference.jsonl --split test
+      - name: Verify teacher export checksums and split provenance
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          expected = {
+              "gpt6-train-distillation.jsonl": ("train", 30),
+              "gpt6-validation-reference.jsonl": ("validation", 10),
+              "gpt6-test-reference.jsonl": ("test", 10),
+          }
+          required = {
+              "schema_version", "example_id", "group_id", "split", "input_text",
+              "source_sha256", "target", "supervision_source", "teacher_id", "teacher_version",
+          }
+          for filename, (split, expected_count) in expected.items():
+              path = Path("artifacts/teacher") / filename
+              rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+              if len(rows) != expected_count:
+                  raise SystemExit(f"{filename}: expected {expected_count} rows, found {len(rows)}")
+              for row in rows:
+                  if set(row) != required:
+                      raise SystemExit(f"{filename}: unexpected export schema")
+                  if row["split"] != split or row["supervision_source"] != "teacher_generated":
+                      raise SystemExit(f"{filename}: wrong split or supervision provenance")
+                  if row["teacher_id"] != "gpt-6" or row["teacher_version"] != "gpt-6-prompt-v1":
+                      raise SystemExit(f"{filename}: unexpected teacher identity/version")
+                  digest = hashlib.sha256(row["input_text"].encode("utf-8")).hexdigest()
+                  if row["source_sha256"] != digest:
+                      raise SystemExit(f"{filename}: source checksum mismatch for {row['example_id']}")
+          print("Teacher exports: 30 train, 10 validation, 10 test; all source checksums verified.")
+          PY
       - name: Upload reproducible teacher dataset
         uses: actions/upload-artifact@v7
         with:

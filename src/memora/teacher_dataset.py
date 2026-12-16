@@ -423,6 +423,7 @@ def export_teacher_supervision_jsonl(
             "group_id": record.group_id,
             "split": record.split,
             "input_text": record.source_text,
+            "source_sha256": record.source_sha256,
             "target": record.extraction.model_dump(mode="json", include={"entities", "claims"}),
             "supervision_source": "teacher_generated",
             "teacher_id": record.teacher_id,
