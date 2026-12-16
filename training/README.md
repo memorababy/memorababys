@@ -25,6 +25,52 @@ Each JSONL line is one record with:
 
 All character offsets are zero-based Python Unicode character offsets and use an exclusive end index. Evidence quotes must match the source substring exactly. Entity references and attribution references must resolve inside the same example.
 
+## Generate proposals with GPT
+
+MEMORA can prepare a source-only prompt pack for ChatGPT and safely import its JSONL response. This is a manual teacher workflow: the CLI does not call the ChatGPT web interface, does not require an OpenAI API key, and does not treat the model's response as a reviewed label.
+
+Create a bounded prompt pack for the training partition:
+
+~~~bash
+memora teacher-data-prompt \
+  --input training/seed/proposed.jsonl \
+  --output artifacts/teacher/train-batch-001.json \
+  --split train \
+  --limit 10
+~~~
+
+Open the generated JSON file in ChatGPT and submit its contents as the prompt. The pack contains the fixed annotation instructions plus source text, example IDs, group IDs, split and source hashes. It deliberately omits the current extraction annotations so GPT does not merely copy the existing proposal. Ask GPT to return JSONL only, with one result per task and exactly these fields:
+
+~~~json
+{"example_id":"seed-001","source_sha256":"<sha256 from the prompt>","entities":[],"claims":[]}
+~~~
+
+Save the response as a plain UTF-8 .jsonl file without Markdown fences or commentary. Do not edit the source text, IDs, split assignments or hashes. Import the response into a new dataset file:
+
+~~~bash
+memora teacher-data-import \
+  --input training/seed/proposed.jsonl \
+  --manifest artifacts/teacher/train-batch-001.json \
+  --candidates artifacts/teacher/train-batch-001.jsonl \
+  --output artifacts/teacher/proposals-batch-001.jsonl
+~~~
+
+The importer verifies that the prompt manifest was created from the exact current input file; that every response row maps to exactly one prompted example; that source hashes and split/group identity are unchanged; and that every extraction passes MEMORA's Pydantic schema, reference, attribution and exact evidence-quote checks. Every prompt task must have exactly one response row. The importer refuses missing/duplicate/unknown examples, extra fields, stale manifests, malformed JSON, invalid offsets or quote mismatches. Output files are never overwritten.
+
+Imported rows are stamped teacher_id=gpt-6 and teacher_version=gpt-6-prompt-v1, but remain annotation_status=proposed with review=null. The importer cannot mark records accepted or create reviewer signatures. Validate and then use the existing independent human review command:
+
+~~~bash
+memora teacher-data-validate --input artifacts/teacher/proposals-batch-001.jsonl
+memora teacher-data-review \
+  --input artifacts/teacher/proposals-batch-001.jsonl \
+  --output artifacts/teacher/reviewed-batch-001.jsonl \
+  --split train
+~~~
+
+The review command prompts for a private reviewer credential. Inspect every source and annotation; in particular, check entity mentions, subject identity, who said/believed/supposed the claim, polarity, time boundaries, hypothetical/reporting status, omissions and exact evidence. A valid schema or a second model's agreement is not proof of truth. Only a signed human acceptance can make a training example eligible.
+
+The prompt pack is capped at 50 tasks and 5 MiB. Start with small batches (for example 5–10 examples) so the outputs remain inspectable. Do not prompt-tune against validation/test examples; use train for teacher iteration, validation for later model selection, and reserve test for final evaluation.
+
 ## Configure a reviewer credential
 
 The local reviewer credential is not committed to GitHub. It is read from `MEMORA_DATASET_REVIEWER_TOKENS`, a strict JSON object mapping reviewer IDs to unique secrets of 32–512 characters:
