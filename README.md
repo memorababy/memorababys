@@ -73,21 +73,22 @@ The current HTTP routes are:
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
 - `POST /v1/episodes/{episode_id}/extract` — call the configured DeepSeek provider pool or an injected adapter; returns 503 if extraction is not configured.
 - `POST /v1/retrieve` — return lexical matches plus optional semantic matches and bounded relationship expansion.
-- `POST /v1/bc` — store the paragraph, then retrieve related context from the updated database the paragraph; accepts optional validated extraction JSON or explicitly requested configured extraction.
+- `POST /v1/bc` — store the paragraph, then retrieve related context from the updated database; accepts optional validated extraction JSON or explicitly requested configured extraction.
+- `POST /v1/state/ingest`, `/v1/state/retrieve`, and `/v1/state/bc` — caller-owned SQLite state operations described below.
 - `POST /v1/redactions` — create a non-destructive redaction plan. The requester identity is derived from an operator bearer token.
 - `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, authenticated as a different configured operator.
 
 ## Portable SQLite state handoff
 
-The \`/v1/state/*\` routes implement the caller-owned database contract. The caller passes the returned \`database_state\` value to the next operation; these routes do not silently fall back to the server's configured database.
+The `/v1/state/*` routes implement the caller-owned database contract. The caller passes the returned `database_state` value to the next operation; these routes do not silently fall back to the server's configured database.
 
-- \`POST /v1/state/retrieve\` requires both \`text\` and a non-empty \`database_state\`. Missing state is rejected; a valid SQLite database with no episodes in the selected namespace returns \`409 database_empty\`.
-- \`POST /v1/state/ingest\` accepts \`text\` and an optional \`database_state\`. Without state, MEMORA creates and initializes a new SQLite database. With state, it restores that database. Both paths ingest the text and return the updated \`database_state\`.
-- \`POST /v1/state/bc\` with only \`text\` creates a database, ingests the text and returns the database without retrieval. With \`text\` plus \`database_state\`, it ingests first, retrieves from the updated database (so the new episode can be returned), and returns both the updated database and related context as \`related\` plus \`related_text\`.
+- `POST /v1/state/retrieve` requires both `text` and a non-empty `database_state`. Missing state is rejected; a valid SQLite database with no episodes in the selected namespace returns `409 database_empty`.
+- `POST /v1/state/ingest` accepts `text` and an optional `database_state`. Without state, MEMORA creates and initializes a new SQLite database. With state, it restores that database. Both paths ingest the text and return the updated `database_state`.
+- `POST /v1/state/bc` with only `text` creates a database, ingests the text and returns the database without retrieval. With `text` plus `database_state`, it ingests first, retrieves from the updated database (so the new episode can be returned), and returns both the updated database and related context as `related` plus `related_text`.
 
-**State format:** \`database_state\` is an opaque base64 encoding of a SQLite database image produced by MEMORA. It is not a SQL script and MEMORA never executes caller-supplied SQL statements. The image is capped at 3 MiB before base64 encoding, then checked for SQLite integrity, migration compatibility and MEMORA invariants before use. The API request-body limit remains 5 MiB.
+**State format:** `database_state` is an opaque base64 encoding of a SQLite database image produced by MEMORA. It is not a SQL script and MEMORA never executes caller-supplied SQL statements. The image is capped at 3 MiB before base64 encoding, then checked for SQLite integrity, migration compatibility and MEMORA invariants before use. The API request-body limit remains 5 MiB.
 
-A state image contains the database's complete memory corpus: original episode text, metadata, claims, evidence and any derived indexes/embeddings. Treat it as sensitive as the underlying database. The portable routes are intended for caller-managed handoff; use the existing server-managed \`/v1/ingest\`, \`/v1/retrieve\` and \`/v1/bc\` routes when the service should retain one configured database between calls. All current data routes remain synthetic-only.
+A state image contains the database's complete memory corpus: original episode text, metadata, claims, evidence and any derived indexes/embeddings. Treat it as sensitive as the underlying database. The portable routes are intended for caller-managed handoff; use the existing server-managed `/v1/ingest`, `/v1/retrieve` and `/v1/bc` routes when the service should retain one configured database between calls. All current data routes remain synthetic-only.
 
 
 The ASGI layer caps request bodies at 5 MiB before authentication and JSON validation, counts streamed/chunked bodies, rejects ambiguous Content-Length framing, and bounds concurrent body buffering to twice the configured database in-flight limit. This is a payload and memory bound, not a substitute for reverse-proxy rate limiting, TLS, request timeouts, or network-level denial-of-service protection.
