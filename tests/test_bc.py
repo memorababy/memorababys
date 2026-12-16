@@ -93,7 +93,7 @@ def test_bc_survives_optional_embedding_failure(database):
     )
     assert result.stored is True
     assert result.semantic_enabled is False
-    assert result.semantic_index_status == "not_enabled"
+    assert result.semantic_index_status == "failed_rebuildable"
 
 
 
