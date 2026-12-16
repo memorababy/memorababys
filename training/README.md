@@ -29,6 +29,20 @@ All character offsets are zero-based Python Unicode character offsets and use an
 
 MEMORA can prepare a source-only prompt pack for ChatGPT and safely import its JSONL response. This is a manual teacher workflow: the CLI does not call the ChatGPT web interface, does not require an OpenAI API key, and does not treat the model's response as a reviewed label.
 
+### First generated teacher batch
+
+The first five training-split tasks now have a GPT-6 candidate response at
+`training/teacher_runs/batch-001/gpt6-candidates.jsonl`. It covers a direct
+statement, explicit negation, a reported-speech chain, a hedged future
+possibility, and two distinct people who share the same name. The batch README
+records its scope.
+
+This file is a candidate response, not an accepted dataset. It has not been
+reviewed or signed, and it is not eligible for training. A regression test
+builds the prompt manifest from the current canonical seed file and runs this
+exact candidate file through the importer; it verifies that all 50 records
+remain proposals and that no training labels become eligible.
+
 Create a bounded prompt pack for the training partition:
 
 ~~~bash
