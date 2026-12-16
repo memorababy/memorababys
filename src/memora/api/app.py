@@ -71,7 +71,7 @@ def _related_context_text(items: tuple[dict[str, Any], ...]) -> str:
             lines.append(f"[EPISODE] {str(body or '').strip()}")
         elif memory_type == "entity" and isinstance(body, dict):
             lines.append(f"[ENTITY] {body.get('name', '')} ({body.get('entity_type', 'unknown')})")
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 
