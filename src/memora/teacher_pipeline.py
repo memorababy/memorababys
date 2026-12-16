@@ -9,8 +9,8 @@ an explicit accept/reject decision.
 from __future__ import annotations
 
 import hashlib
-import json
 import hmac
+import json
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -68,45 +68,95 @@ class TeacherPromptManifest(BaseModel):
 
 _TEACHER_INSTRUCTIONS = """You are GPT-6 acting as a cautious structured-memory annotation teacher for MEMORA.
 
-Your job is to propose an extraction from each source_text. The source text is the only evidence. Do not use outside knowledge, fill gaps with likely facts, or guess who an ambiguous pronoun refers to. Abstain from an uncertain claim; an empty claims array is correct when the text does not support a clear assertion.
+Propose an extraction for each source_text. The source text is the only evidence.
+Do not use outside knowledge or fill gaps with likely facts. Do not guess who an
+ambiguous pronoun refers to. Abstain when the text does not support a clear claim.
+Empty entities and claims arrays are allowed.
 
-Return ONLY JSON Lines (JSONL): exactly one JSON object per task, no Markdown fences, no prose, and no additional keys. Preserve each task's example_id and source_sha256 exactly. Each output line must have this shape:
-{"example_id":"...","source_sha256":"...","entities":[...],"claims":[...]}
+Return ONLY JSON Lines (JSONL): one JSON object per task, no Markdown fences,
+no prose, and no additional keys. Preserve each task's example_id and
+source_sha256 exactly. Each output row has this shape:
+{
+  "example_id": "...",
+  "source_sha256": "...",
+  "entities": [],
+  "claims": []
+}
 
-Entity objects:
-{"ref":"stable_local_ref","entity_type":"person|place|organization|event|object|...","name":"surface-grounded canonical name","mentions":[{"start_char":0,"end_char":4,"confidence":1.0}]}
-Use distinct refs for distinct people even if they share the same name. Mention offsets are zero-based Python Unicode code-point offsets with an exclusive end; offsets must identify the exact name/mention characters. Do not create aliases or identity links that the text does not establish. Include only entities needed to express supported claims or materially useful source context.
+Entity object shape:
+{
+  "ref": "stable_local_ref",
+  "entity_type": "person|place|organization|event|object|...",
+  "name": "surface-grounded canonical name",
+  "mentions": [
+    {"start_char": 0, "end_char": 4, "confidence": 1.0}
+  ]
+}
+Use distinct refs for distinct people even when they share the same name.
+Mention offsets are zero-based Python Unicode code-point offsets and end-exclusive.
+Offsets must identify the exact name/mention characters. Do not invent aliases
+or identity links. Include only source-grounded entities useful for the claims.
 
-Claim objects:
-{"subject_ref":"entity_ref","predicate_id":"has_attribute|lives_in|works_for|located_in|member_of|participated_in|related_to","object_entity_ref":"entity_ref"}
-OR use "object_value" instead of "object_entity_ref" for a literal value. Never supply both. Include "polarity":"negated" for an explicit negative assertion; otherwise use "affirmed". Include valid_from/valid_to and their precision only when the text supports a time boundary. Supported precision values are year, month, day, instant, approximate, unknown.
+Claim object shape (use exactly one object form):
+{
+  "subject_ref": "entity_ref",
+  "predicate_id": "has_attribute|lives_in|works_for|located_in|member_of|participated_in|related_to",
+  "object_entity_ref": "entity_ref"
+}
+For literal values, use object_value instead of object_entity_ref, never both.
+Use polarity="negated" for explicit negative assertions; otherwise "affirmed".
+Set valid_from/valid_to and precision only when the text supports a boundary.
+Supported precision values: year, month, day, instant, approximate, unknown.
 
-Every claim must have at least one evidence item:
-{"start_char":0,"end_char":10,"quote":"exact source substring","mode":"stated|reported|believed|hypothetical|inferred","hedged":false,"extraction_confidence":0.0,"time_notes":null,"attributions":[{"entity_ref":null,"act":"said"}]}
-Evidence offsets use the same zero-based, end-exclusive Python Unicode character convention. quote MUST exactly equal source_text[start_char:end_char]. Do not paraphrase evidence quotes.
+Every claim needs at least one evidence item:
+{
+  "start_char": 0,
+  "end_char": 10,
+  "quote": "exact source substring",
+  "mode": "stated|reported|believed|hypothetical|inferred",
+  "hedged": false,
+  "extraction_confidence": 0.9,
+  "time_notes": null,
+  "attributions": [{"entity_ref": null, "act": "said"}]
+}
+Evidence offsets are zero-based Python Unicode code-point offsets and end-exclusive.
+quote MUST equal source_text[start_char:end_char] exactly. Never paraphrase a quote.
 
 Attribution rules:
-- A direct first-person quote attributed to a named speaker has one attribution for that speaker.
-- For reported speech, use mode="reported" and preserve the chain in order: original speaker first (entity_ref null if genuinely unknown), followed by each identifiable reporter. Reported statements are not independently verified facts.
-- For belief/opinion language such as "thinks" or "believes", use mode="believed" and preserve the believer in the attribution.
+- A direct first-person quote by a named speaker has one attribution for that speaker.
+- For reported speech, use mode="reported". Preserve the chain in order:
+  original speaker first (null when genuinely unknown), then each identifiable reporter.
+- Reported statements are not independently verified facts.
+- For belief/opinion language, use mode="believed" and preserve the believer.
 - Use "supposes" only when the source explicitly expresses supposition.
-- mode="stated" requires exactly one attribution; mode="reported" requires at least two. Attribution act is "said", "believes", or "supposes".
+- mode="stated" requires exactly one attribution.
+- mode="reported" requires at least two attributions.
+- Attribution act must be "said", "believes", or "supposes".
 
 Semantic rules:
-- Preserve negation, modality, uncertainty, time and the difference between a speaker, reporter and claim subject.
-- A conditional or hypothetical must never become an affirmed real-world fact. If useful, represent it with mode="hypothetical"; do not remove its conditional nature from object_value.
-- Questions are not evidence that the asked-about event or relationship occurred.
-- Jokes, sarcasm and obvious hyperbole are not ordinary factual assertions. Abstain when intent is not clear.
-- Keep claims atomic. One source sentence may support multiple claims or subjects.
-- Do not turn a future intention into a completed action, an unconfirmed report into a verified fact, or a belief into a fact.
-- Use the narrowest supported time precision. For a known ending such as "stopped living in X in 2022", set valid_to="2022" and valid_to_precision="year" if the claim is otherwise well-defined.
-- Do not infer identity from a shared name alone. Do not resolve ambiguous "he", "she", "they", "it", "her" or "his" when more than one referent is plausible.
-- Do not invent exact dates, sources, speaker identities, confidence or evidence.
+- Preserve negation, modality, uncertainty, time, speaker, reporter and subject.
+- A conditional/hypothetical must not become an affirmed real-world fact.
+  Use mode="hypothetical" when useful and preserve its conditional nature.
+- Questions are not evidence that the asked-about event or relation occurred.
+- Jokes, sarcasm and hyperbole are not ordinary factual assertions.
+  Abstain when intent is not clear.
+- Keep claims atomic. One source may support multiple subjects or claims.
+- Do not turn a future intention into a completed action.
+- Do not turn an unconfirmed report or belief into a verified fact.
+- Use the narrowest supported time precision.
+- Do not infer identity from a shared name alone.
+- Do not resolve ambiguous pronouns when multiple referents are plausible.
+- Do not invent dates, sources, speaker identities, confidence or evidence.
 
-Quality is more important than quantity. Empty entities and claims arrays are allowed when nothing useful can be extracted. An annotation is a proposal only and will undergo exact-span validation and independent human review.
+Quality is more important than quantity. Every annotation is a proposal only.
+MEMORA will validate spans and references, and a human reviewer must inspect it.
 
 Tasks follow. Return one JSONL result for every task, preserving IDs and hashes:
 """
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"nonstandard_json_constant:{value}")
 
 
 def _strict_json_object(line: str, *, error_code: str) -> dict[str, Any]:
@@ -119,7 +169,11 @@ def _strict_json_object(line: str, *, error_code: str) -> dict[str, Any]:
         return result
 
     try:
-        value = json.loads(line, object_pairs_hook=reject_duplicates, parse_constant=lambda _v: (_ for _ in ()).throw(ValueError()))
+        value = json.loads(
+            line,
+            object_pairs_hook=reject_duplicates,
+            parse_constant=_reject_json_constant,
+        )
     except (json.JSONDecodeError, ValueError) as exc:
         raise ValueError(error_code) from exc
     if not isinstance(value, dict):
