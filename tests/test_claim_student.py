@@ -429,6 +429,38 @@ def test_ambiguous_temporal_head_abstains_without_dropping_relation():
     assert abstentions["unresolved_temporal_value"] == 0
 
 
+def test_oversized_evidence_and_entity_inputs_abstain_or_fail_closed():
+    train_text = "Ada works for Acme Labs."
+    train_entities = _entities(
+        train_text, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0)
+    )
+    train_claim = _claim(
+        train_text, subject_ref="ada", predicate_id="works_for", object_entity_ref="acme"
+    )
+    validation_text = "Mira works for Nova Labs."
+    validation_entities = _entities(
+        validation_text, ("mira", "person", "Mira", 0), ("nova", "organization", "Nova Labs", 0)
+    )
+    validation_claim = _claim(
+        validation_text, subject_ref="mira", predicate_id="works_for", object_entity_ref="nova"
+    )
+    result, _, _ = _train_and_validation(
+        train_text, train_entities, [train_claim],
+        validation_text, validation_entities, [validation_claim],
+    )
+
+    long_text = "Kai works for Cedar Group " + ("x" * 4_100) + "."
+    long_entities = _entities(
+        long_text, ("kai", "person", "Kai", 0), ("cedar", "organization", "Cedar Group", 0)
+    )
+    predictions, abstentions = predict_relation_claims(long_text, long_entities, result.model)
+    assert predictions == []
+    assert abstentions["evidence_sentence_too_large"] == 1
+
+    with pytest.raises(ValueError, match="entity_count_exceeds_schema_limit"):
+        predict_relation_claims(validation_text, validation_entities * 129, result.model)
+
+
 def test_model_serialization_and_malformed_entity_refs_fail_closed():
     text = "Ada works for Acme Labs."
     entities = _entities(text, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0))
