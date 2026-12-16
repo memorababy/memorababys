@@ -404,6 +404,114 @@ def _verify_review_signature(
     return hmac.compare_digest(expected, record.review.signature)
 
 
+def review_teacher_dataset_from_github_comment(
+    dataset_content: str,
+    *,
+    github_comment_id: int,
+) -> tuple[str, dict[str, int | str]]:
+    """Accept only pending records explicitly covered by the repository owner's PR comment."""
+    comment = _fetch_github_approval_comment(github_comment_id)
+    if comment is None:
+        raise ValueError("github_approval_comment_unavailable")
+    user = comment.get("user")
+    if not isinstance(user, Mapping) or user.get("login") != "memorababy":
+        raise ValueError("github_approval_comment_author_not_trusted")
+    body = comment.get("body")
+    if not isinstance(body, str):
+        raise ValueError("github_approval_comment_body_invalid")
+    approval = _github_approval_block(body)
+    if approval is None:
+        raise ValueError("github_approval_attestation_missing")
+    digests = approval.get("record_digests")
+    if (
+        approval.get("repository") != "memorababy/memorababys"
+        or approval.get("pull_request") != 61
+        or approval.get("reviewer_id") != "memorababy"
+        or approval.get("decision") != "accept"
+        or not isinstance(digests, dict)
+        or not digests
+        or any(not isinstance(key, str) or not isinstance(value, str) or not re.fullmatch(_HEX_SHA256, value)
+               for key, value in digests.items())
+    ):
+        raise ValueError("github_approval_attestation_invalid")
+    try:
+        reviewed_at = datetime.fromisoformat(str(comment.get("created_at", "")).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("github_approval_comment_timestamp_invalid") from exc
+    note = approval.get("note")
+    if not isinstance(note, str) or not note.strip() or len(note) > 2_000:
+        raise ValueError("github_approval_note_invalid")
+
+    tokens: dict[str, str] = {}
+    validate_teacher_dataset_jsonl(dataset_content, tokens)
+    rows: list[dict[str, Any]] = []
+    records_by_id: dict[str, dict[str, Any]] = {}
+    for line in split_jsonl_lines(dataset_content):
+        if not line.strip():
+            continue
+        raw = _strict_dataset_json_object(line)
+        rows.append(raw)
+        records_by_id[str(raw["example_id"])] = raw
+
+    unknown = sorted(set(digests) - set(records_by_id))
+    if unknown:
+        raise ValueError("github_approval_unknown_examples:" + ",".join(unknown))
+    approved: list[str] = []
+    for example_id, expected_digest in digests.items():
+        raw = records_by_id[example_id]
+        if raw.get("annotation_status") != "proposed" or raw.get("review") is not None:
+            raise ValueError(f"github_approval_record_not_pending:{example_id}")
+        signed = sign_teacher_dataset_record_github_comment(
+            raw,
+            reviewer_id="memorababy",
+            github_comment_id=github_comment_id,
+            reviewed_at=reviewed_at,
+            note=note,
+        )
+        actual_digest = signed["review"]["signature"]
+        if not hmac.compare_digest(actual_digest, expected_digest):
+            raise ValueError(f"github_approval_record_digest_mismatch:{example_id}")
+        records_by_id[example_id] = signed
+        approved.append(example_id)
+
+    output = "".join(
+        json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\\n"
+        for record in rows
+    )
+    final_report = validate_teacher_dataset_jsonl(
+        output,
+        tokens,
+        github_approval_comments={github_comment_id: comment},
+    )
+    summary: dict[str, int | str] = {
+        "status": "ok",
+        "accepted_from_github_comment": len(approved),
+        "records": final_report.records,
+        "proposed": final_report.proposed,
+        "accepted": final_report.accepted,
+        "rejected": final_report.rejected,
+        "training_eligible": final_report.training_eligible,
+        "evaluation_eligible": final_report.evaluation_eligible,
+        "github_comment_id": github_comment_id,
+        "reviewer_id": "memorababy",
+    }
+    return output, summary
+
+
+def _strict_dataset_json_object(line: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(
+            line,
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonstandard_json_constant,
+        )
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ValueError("dataset_invalid_json") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("dataset_invalid_json")
+    return payload
+
+
 def export_accepted_teacher_data_jsonl(
     content: str,
     *,
