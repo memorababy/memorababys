@@ -4,7 +4,7 @@
 
 ## Current status
 
-The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. This feature adds optional quantized MiniLM ONNX embeddings, model-versioned vector storage, bounded semantic candidate retrieval, deterministic claim associations and a combined `POST /v1/bc` operation. The canonical seed corpus still has 50 pending proposals and zero approved labels; two separate five-example GPT-6 candidate batches are available under `training/teacher_runs/batch-001/` and `batch-002/`, but remain unreviewed and ineligible for training. No extraction student or learned retrieval ranker has been trained. MiniLM is an embedding encoder, not a fact-extraction model.
+The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. This feature adds optional quantized MiniLM ONNX embeddings, model-versioned vector storage, bounded semantic candidate retrieval, deterministic claim associations and a combined `POST /v1/bc` operation. The canonical seed corpus has 50 synthetic proposals (30 train, 10 validation, 10 test). Five source-only GPT-6 candidate batches now cover all 50 examples under `training/teacher_runs/batch-001/` through `batch-005/`. They remain explicitly teacher-generated, not human-signed gold labels; `teacher-data-export-candidates` produces provenance-labelled distillation targets by split. No extraction student or learned retrieval ranker has been trained. MiniLM is an embedding encoder, not a fact-extraction model.
 
 ## Requirements
 
@@ -186,7 +186,7 @@ The JSONL ledger contains opaque IDs, reason codes, timestamps and hashes, not m
 
 ## Teacher dataset curation
 
-The canonical synthetic corpus is `training/seed/proposed.jsonl`: 50 fictional proposals split into 30 train, 10 validation and 10 test examples. Every record remains pending review; there are currently zero approved labels and no trained student model.
+The canonical synthetic corpus is `training/seed/proposed.jsonl`: 50 fictional proposals split into 30 train, 10 validation and 10 test examples. The GPT-6 teacher run set covers all 50 source examples. Human-signed accepted labels remain at zero; teacher-generated distillation exports are a distinct, explicitly attributed supervision source. No student model has been trained.
 
 Configure `MEMORA_DATASET_REVIEWER_TOKENS` locally with a private JSON mapping of reviewer IDs to unique 32–512-character secrets. Never commit or share those secrets. Review each partition into a new output file (existing outputs are never overwritten):
 
