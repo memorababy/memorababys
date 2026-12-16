@@ -5,9 +5,8 @@ They are derived only from entity IDs already validated by the extraction layer.
 """
 from __future__ import annotations
 
-from typing import Any
-
 from memora.config import Settings
+from typing import Any
 
 
 _ASSOCIATION_LIMIT = 40
@@ -48,8 +47,8 @@ def associate_claims_for_run(
         if object_id is not None:
             shared_object = connection.execute(
                 """SELECT id FROM claims
-                   WHERE namespace = ? AND object_entity_id = ? AND id <> ?
-                   ORDER BY created_at DESC, id DESC LIMIT ?""",
+               WHERE namespace = ? AND object_entity_id = ? AND id <> ?
+               ORDER BY created_at DESC, id DESC LIMIT ?""",
                 (settings.namespace, object_id, claim_id, _ASSOCIATION_LIMIT),
             ).fetchall()
             candidates.extend(
