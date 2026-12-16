@@ -11,8 +11,8 @@ from memora.extractors import (
     ExtractionProviderError,
     ProviderOutput,
     ProviderPool,
-    deepseek_provider_from_env,
     build_extraction_prompt,
+    deepseek_provider_from_env,
     run_provider_extraction,
     run_provider_extraction_with_connections,
 )
