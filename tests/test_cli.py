@@ -528,3 +528,129 @@ def test_cli_finalizes_a_pending_redaction(tmp_path, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["scrub_pending"] is False
     assert result["scrubbed_at"] is not None
+
+
+def test_cli_builds_gpt_teacher_prompt_and_imports_candidates(tmp_path, monkeypatch, capsys):
+    source_text = "Synthetic question with no asserted facts."
+    record = {
+        "schema_version": 1,
+        "example_id": "cli-teacher-1",
+        "group_id": "cli-teacher-group",
+        "split": "train",
+        "synthetic": True,
+        "source_text": source_text,
+        "source_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+        "teacher_id": "seed-teacher",
+        "teacher_version": "seed-v1",
+        "annotation_status": "proposed",
+        "review": None,
+        "extraction": {
+            "extractor_name": "seed.teacher",
+            "extractor_version": "seed-v1",
+            "entities": [],
+            "claims": [],
+        },
+    }
+    dataset_path = tmp_path / "proposed.jsonl"
+    manifest_path = tmp_path / "train-prompt.json"
+    candidates_path = tmp_path / "gpt-output.jsonl"
+    imported_path = tmp_path / "proposed-updated.jsonl"
+    dataset_path.write_text(json.dumps(record) + chr(10), encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-prompt",
+            "--input",
+            str(dataset_path),
+            "--output",
+            str(manifest_path),
+            "--split",
+            "train",
+            "--limit",
+            "1",
+        ],
+    )
+    assert main() == 0
+    prompt_report = json.loads(capsys.readouterr().out)
+    assert prompt_report["tasks"] == 1
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "extraction" not in manifest["tasks"][0]
+
+    candidates_path.write_text(
+        json.dumps({
+            "example_id": record["example_id"],
+            "source_sha256": record["source_sha256"],
+            "entities": [],
+            "claims": [],
+        }) + chr(10),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-import",
+            "--input",
+            str(dataset_path),
+            "--manifest",
+            str(manifest_path),
+            "--candidates",
+            str(candidates_path),
+            "--output",
+            str(imported_path),
+        ],
+    )
+    assert main() == 0
+    import_report = json.loads(capsys.readouterr().out)
+    assert import_report["imported"] == 1
+    imported = json.loads(imported_path.read_text(encoding="utf-8"))
+    assert imported["annotation_status"] == "proposed"
+    assert imported["review"] is None
+    assert imported["teacher_id"] == "gpt-6"
+
+
+def test_cli_teacher_prompt_and_import_never_overwrite_existing_files(tmp_path, monkeypatch, capsys):
+    source_text = "Synthetic source with no claim."
+    record = {
+        "schema_version": 1,
+        "example_id": "cli-teacher-2",
+        "group_id": "cli-teacher-group-2",
+        "split": "train",
+        "synthetic": True,
+        "source_text": source_text,
+        "source_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+        "teacher_id": "seed-teacher",
+        "teacher_version": "seed-v1",
+        "annotation_status": "proposed",
+        "review": None,
+        "extraction": {
+            "extractor_name": "seed.teacher",
+            "extractor_version": "seed-v1",
+            "entities": [],
+            "claims": [],
+        },
+    }
+    dataset_path = tmp_path / "proposed.jsonl"
+    output_path = tmp_path / "prompt.json"
+    dataset_path.write_text(json.dumps(record) + chr(10), encoding="utf-8")
+    original_output = "keep this file"
+
+    output_path.write_text(original_output, encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "memora",
+            "teacher-data-prompt",
+            "--input",
+            str(dataset_path),
+            "--output",
+            str(output_path),
+            "--split",
+            "train",
+        ],
+    )
+    assert main() == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "teacher_prompt_failed"
+    assert output_path.read_text(encoding="utf-8") == original_output
