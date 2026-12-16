@@ -305,7 +305,7 @@ def test_deepseek_adapter_uses_json_mode_and_returns_model_output(monkeypatch):
     assert json.dumps(source_text, ensure_ascii=False) in body["messages"][1]["content"]
     assert observed["timeout"] == 60.0
     assert observed["read_limit"] == 4 * 1024 * 1024 + 1
-    assert observed["redirect_handler"].redirect_request(
+    assert observed["redirect_handler"]().redirect_request(
         request, None, 302, "Found", {}, "https://attacker.invalid/steal"
     ) is None
     assert output.extractor_name == "deepseek"
