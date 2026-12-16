@@ -67,6 +67,8 @@ class HumanReview(DatasetInput):
         if self.method == "hmac-sha256" and any(value is not None for value in github_fields):
             raise ValueError("hmac_review_must_not_include_github_attestation_fields")
         if self.method == "github-comment":
+            if self.reviewer_id != "memorababy":
+                raise ValueError("github_review_reviewer_not_trusted")
             if self.github_repository != "memorababy/memorababys" or self.github_pull_request != 61:
                 raise ValueError("github_review_repository_or_pull_request_not_trusted")
             if self.github_comment_id is None:
@@ -242,8 +244,8 @@ def sign_teacher_dataset_record_github_comment(
     The returned digest is not a standalone signature: validation also checks
     the public GitHub comment's author and exact record-digest attestation.
     """
-    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reviewer_id):
-        raise ValueError("invalid_reviewer_id")
+    if reviewer_id != "memorababy":
+        raise ValueError("github_review_reviewer_not_trusted")
     draft = dict(record_data)
     draft["annotation_status"] = "accepted"
     draft["review"] = {
@@ -326,8 +328,12 @@ def _github_approval_block(comment_body: str) -> dict[str, Any] | None:
     if end < 0:
         return None
     try:
-        payload = json.loads(comment_body[start:end])
-    except json.JSONDecodeError:
+        payload = json.loads(
+            comment_body[start:end],
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonstandard_json_constant,
+        )
+    except (json.JSONDecodeError, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
 
