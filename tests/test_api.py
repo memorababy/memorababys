@@ -581,15 +581,15 @@ def test_bc_provider_inference_runs_without_an_open_database_connection(tmp_path
     assert active_connections == 0
 
 
-def test_bc_rejects_extraction_when_input_is_not_stored(tmp_path):
+def test_bc_rejects_store_input_false(tmp_path):
     settings = _settings(database_path=tmp_path / "bc-no-store.sqlite3", namespace="bc-no-store")
     with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
         response = client.post(
             "/v1/bc",
-            json={"text": "A synthetic source episode.", "store_input": False, "run_extraction": True},
+            json={"text": "A synthetic source episode.", "store_input": False},
         )
     assert response.status_code == 422
-    assert response.json()["detail"] == {"code": "bc_extraction_requires_stored_input"}
+    assert response.json()["detail"][0]["loc"] == ["body", "store_input"]
 
 
 def test_default_extraction_provider_reads_environment_keys(monkeypatch):
@@ -734,3 +734,19 @@ def test_persistent_retrieve_rejects_empty_database(tmp_path):
         response = client.post("/v1/retrieve", json={"query": "Nothing stored yet"})
     assert response.status_code == 409
     assert response.json()["detail"] == {"code": "database_empty"}
+
+
+
+def test_state_wrapped_alias_uses_same_text_only_contract(tmp_path):
+    settings = _settings(database_path=tmp_path / "wrapped-alias.sqlite3", namespace="wrapped-alias")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/state/wrapped",
+            json={"text": "Ada writes mathematical proofs."},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "ingest_only"
+    assert payload["stored"] is True
+    assert payload["database_state"]
+    assert payload["related"] == []
