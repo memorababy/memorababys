@@ -540,6 +540,8 @@ def predict_relation_claims(
     """Predict only exact source-template matches; all unsupported paths abstain."""
     if not isinstance(text, str) or not text.strip() or len(text) > 100_000 or "\x00" in text:
         raise ValueError("claim_student_source_text_invalid")
+    if len(entities) > 256:
+        raise ValueError("claim_student_entity_count_exceeds_schema_limit")
     mentions = _mentions_from_entities(entities, len(text))
     sentence_spans = _sentence_spans(text)
     claims: list[dict[str, Any]] = []
@@ -551,11 +553,16 @@ def predict_relation_claims(
         "unresolved_attribution": 0,
         "unresolved_temporal_value": 0,
         "question_sentence": 0,
+        "evidence_sentence_too_large": 0,
+        "claim_output_limit": 0,
     }
     seen: set[str] = set()
 
     for sentence_start, sentence_end in sentence_spans:
         sentence = text[sentence_start:sentence_end]
+        if len(sentence) > 4_096:
+            abstentions["evidence_sentence_too_large"] += 1
+            continue
         if "?" in sentence:
             abstentions["question_sentence"] += 1
             continue
@@ -664,6 +671,9 @@ def predict_relation_claims(
                 claim.update(temporal)
                 signature = _canonical_json(claim)
                 if signature not in seen:
+                    if len(claims) >= 256:
+                        abstentions["claim_output_limit"] += 1
+                        continue
                     seen.add(signature)
                     claims.append(claim)
 
