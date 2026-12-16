@@ -91,6 +91,16 @@ The `sources` table can contain sensitive names, external references and metadat
 6. **Measure and harden — implemented:** bounded API concurrency and request bodies, metadata/memory limits, synthetic load benchmarks, regression checks, backups, recovery and release documentation.
 7. **External extractor adapter — implemented:** provider-neutral contract, strict JSON validation, exact-span validation, per-instance cooldown pool and configurable provider injection.
 8. **Associative/semantic retrieval — implemented in this feature:** deterministic claim associations, model-versioned vector storage, indexed LSH candidate generation and optional quantized MiniLM.
-9. **Combined BC operation — implemented in this feature:** paragraph-level retrieval plus persistence, with optional extraction. The extractor and learned retrieval ranker still require model/data work.
+9. **Combined BC operation — implemented in this feature:** ingest-first, paragraph-level retrieval over the updated memory state, with optional extraction. The just-ingested episode is eligible for retrieval. The extractor and learned retrieval ranker still require model/data work.
+
+## Portable state and operation contract
+
+The caller-owned state API is exposed separately from the server-managed database routes:
+
+- \`retrieve(text, database_state)\` requires a supplied, valid SQLite state containing at least one episode in the selected namespace. Missing state or an empty memory database is an error; MEMORA does not invent a search corpus.
+- \`ingest(text, database_state?)\` restores the supplied state when present. When omitted, MEMORA creates a fresh database. It stores the text and returns the updated state.
+- \`wrapped(text, database_state?)\` with text only creates a database, ingests and returns the database state. When state is supplied, it ingests first, then retrieves from the updated database and returns the updated state plus related context.
+
+The transfer representation is an opaque base64-encoded SQLite database image, not raw SQL. MEMORA validates SQLite integrity, migration checksums and application invariants before operating on a supplied image. The portable image is size-bounded and contains the full database contents, so it must be handled as sensitive memory data. The separate \`/v1/*\` endpoints continue to use the service's configured persistent database.
 
 Only synthetic invented data may be used until the real-data gate is signed off.
