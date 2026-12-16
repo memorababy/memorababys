@@ -188,7 +188,7 @@ class BCRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = Field(min_length=1, max_length=100_000)
-    store_input: bool = True
+    store_input: Literal[True] = True
     run_extraction: bool = False
     extraction: ExtractionPayload | None = None
     limit: int = Field(default=10, ge=1, le=50, strict=True)
@@ -550,11 +550,6 @@ def create_app(
         request: BCRequest,
         _api_access: ApiAccess,
     ) -> dict[str, Any]:
-        if not request.store_input and (request.extraction is not None or request.run_extraction):
-            raise HTTPException(
-                status_code=422,
-                detail={"code": "bc_extraction_requires_stored_input"},
-            )
         started = time.perf_counter()
         defer_provider = (
             request.store_input
@@ -727,6 +722,7 @@ def create_app(
             raise HTTPException(status_code=422, detail={"code": "invalid_retrieval_request"}) from exc
         return {"operation": "retrieve", "retrieval": asdict(result)}
 
+    @app.post("/v1/state/wrapped")
     @app.post("/v1/state/bc")
     def state_bc_endpoint(
         request: StateBCRequest,
