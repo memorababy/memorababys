@@ -97,7 +97,7 @@ From the repository root, the complete derived dataset can be produced with:
 bash training/teacher_runs/import_all_batches.sh
 ~~~
 
-The final cumulative output is `artifacts/teacher/gpt6-batch-005-dataset.jsonl`. The script requires the `memora` CLI to be installed in the active environment and writes only new files; it will not overwrite existing outputs. It does not need an OpenAI API key or reviewer credential because it only imports the committed candidate JSONL files.
+The final cumulative output is `artifacts/teacher/gpt6-batch-005-dataset.jsonl`. The PR CI runs the same script automatically, validates the result, exports the train/validation/test teacher files, and uploads the complete `artifacts/teacher/` directory as the `gpt6-teacher-distillation-data` GitHub Actions artifact (30-day retention). You do not need to run a terminal command to generate it. For local reproduction, the script requires the `memora` CLI to be installed and writes only new files; it will not overwrite existing outputs. It does not need an OpenAI API key or reviewer credential because it imports the committed candidate JSONL files.
 
 The candidate annotations remain `proposed` with `review=null`. The next section explains how to export them as teacher-generated distillation targets without confusing them with human-signed gold labels.
 
