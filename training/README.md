@@ -269,3 +269,29 @@ The local `LocalEntityStudentProvider` implements MEMORA's existing extraction-p
 The CI job `student-model-package` downloads the validated Phase 2 teacher artifact, trains this model, evaluates validation agreement, and uploads `gpt6-entity-student-phase3a` for 30 days. It does not evaluate the test export. The test partition remains reserved until the architecture and model-selection choices are frozen.
 
 Teacher-agreement reports are not objective accuracy scores: all current targets were produced by GPT-6 and remain unsigned proposals. Human-signed references continue to use the separate `teacher-data-evaluate` path.
+
+## Phase 3B: conservative relation and claim student
+
+The `memora claim-student-train` command trains the first relation/claim student from the same provenance-checked GPT-6 exports:
+
+~~~bash
+memora claim-student-train \
+  --train artifacts/teacher/gpt6-train-distillation.jsonl \
+  --validation artifacts/teacher/gpt6-validation-reference.jsonl \
+  --model-output artifacts/claim-student/relation-student-v1.json \
+  --validation-predictions artifacts/claim-student/gpt6-validation-predictions.jsonl \
+  --validation-report artifacts/claim-student/gpt6-validation-report.json
+~~~
+
+This is a deliberately conservative, CPU-only source-template baseline, not a general language model or a semantic relation model. It replaces entity mentions and explicit year/month/day values with typed placeholders, then memorizes exact normalized sentence patterns from claims in the train partition. Entity references remain local to each extraction; the student does not merge same-name people or resolve pronouns. At inference it emits only a registered entity-object relation for an exact, unambiguous training pattern. Unknown patterns abstain.
+
+The claim fields are represented as separate structured decisions: predicate, object kind, assertion mode, polarity, hedging, attribution roles, start/end validity and time notes. Conflicting mandatory heads suppress the claim. An ambiguous time head suppresses only that temporal value; it does not invent a date or discard an otherwise unambiguous relation. Attribution roles are stored relative to the subject, object and other explicitly mentioned entities, then rebound to the current extraction's local refs. Missing or ambiguous speaker entities cause abstention. Hypothetical and reported modes and hedged language are preserved as metadata, not silently converted into established facts. Questions abstain.
+
+Evidence emitted by the baseline is the complete source sentence. The quote is checked against the exact Python Unicode character offsets before a prediction is returned. The fixed extraction-confidence value is an uncalibrated placeholder, not a probability. The supported entity-object predicates are `lives_in`, `works_for`, `located_in`, `member_of`, `participated_in` and `related_to`. Literal `has_attribute` values are intentionally not decoded by this baseline and are explicit abstentions; do not treat an omitted literal claim as a negative fact.
+
+The validation report is relation-isolated: it supplies the teacher's entity mentions and measures claim-structure agreement on the 10 validation examples. It does not measure end-to-end extraction with the Phase 3A entity model. The CI job `claim-student-package` trains only on the 30 train rows, checks the 10 validation predictions and exact source quotes, and publishes `gpt6-relation-student-phase3b`. Neither the train nor evaluation command opens the 10-record test export. The CLI's evaluation command accepts validation only until design and model-selection choices are frozen.
+
+`LocalRelationStudentProvider` is available for explicit local construction, but the default API does not select it. Phase 3A remains the safe entity-only provider; DeepSeek selection and behavior remain unchanged. The Phase 3B model must not become an API default or be described as production-ready on these synthetic targets.
+
+All current supervision is GPT-generated and unsigned. The report therefore describes teacher agreement only, not factual accuracy or human-gold quality. Human-signed review remains a separate lane; no manual approval or signature is implied by training or CI.
+
