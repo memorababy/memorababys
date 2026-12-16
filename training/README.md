@@ -1,12 +1,12 @@
 # Teacher-proposed dataset
 
-This is MEMORA's single canonical **synthetic-only** teacher dataset. Its signed review and split-specific export are the only supported path from teacher proposals to model-ready records. The seed file contains 50 fictional proposals covering direct statements, employment, membership, location, event participation, negation, reported speech, ambiguous pronouns, hedging, jokes, same-name entities, historical changes, relative time, multiple subjects, beliefs, questions and hypotheticals. The split allocation is 30 train, 10 validation and 10 test examples; all remain pending review.
+This is MEMORA's single canonical **synthetic-only** seed dataset. Signed human review and accepted-only export produce human-verified reference labels. A separate GPT-6 teacher run set now provides teacher-generated supervision for all 50 source examples through a provenance-labelled distillation export. The seed contains fictional scenarios covering direct statements, relations, negation, reported speech, ambiguous pronouns, hedging, jokes, same-name entities, historical changes, beliefs, questions and hypotheticals. The split allocation is 30 train, 10 validation and 10 test examples.
 
-Every seed annotation is marked `proposed`. That status is deliberate: these are AI-generated proposals, not gold labels. A proposal becomes training-eligible only after a reviewer uses the interactive review command and signs the exact annotation with a private reviewer credential.
+Every seed annotation is marked `proposed`. That status is deliberate: neither seed proposals nor GPT-6 outputs are human-verified gold labels. The signed human-review path makes an annotation eligible for the human-gold export. The separate GPT teacher export may be used for explicitly attributed distillation, but its targets must never be reported as human-reviewed ground truth.
 
 ## Teacher/student roles
 
-The teacher model proposes structured extractions; it does not approve its own labels. The reviewer inspects the original text and proposed extraction, then signs an explicit accept/reject decision. The future student model may train only from signed accepted `train` records. Use accepted `validation` records for model selection and reserve accepted `test` records for final evaluation. Never use the test split to tune prompts, thresholds or weights.
+There are two distinct supervision lanes. **Teacher distillation:** the GPT-6 source-only prompts produce model targets, which can be exported with `supervision_source=teacher_generated`; these are suitable for a teacher-student experiment, not gold-label claims. **Human-verified reference data:** a reviewer inspects the original text and signs an explicit accept/reject decision; only signed accepted records enter the human-gold export. In either lane, train is for optimization, validation is for model selection, and test is reserved for final evaluation. Never tune prompts, thresholds or weights against test.
 
 The current repository implements proposal validation, signed human review and safe export. It does **not** yet implement gradient training, choose a student architecture, download model weights or claim that MEMORA has learned from these examples. That work starts only after the reviewed dataset and an independent evaluation protocol justify it.
 
@@ -75,6 +75,31 @@ Both generated batches remain candidate annotations. Neither changes the
 canonical dataset or provides accepted training labels. Importing preserves
 `proposed` status and `review=null`; the signed independent review process
 remains mandatory.
+
+
+### Complete five-batch teacher run set
+
+The GPT-6 candidate set now covers the complete 50-example corpus:
+
+| Batch | Split | Tasks |
+|---|---|---:|
+| \`batch-001\` | train | 5 |
+| \`batch-002\` | train | 5 |
+| \`batch-003\` | train | 20 |
+| \`batch-004\` | validation | 10 |
+| \`batch-005\` | test | 10 |
+
+Each folder includes a README and a JSONL candidate file. The sequential importer script builds each prompt manifest against the cumulative output of the previous batch. Imported GPT-6 tasks are skipped by the next prompt build, while the manifest still binds the exact dataset digest and task/source hashes.
+
+From the repository root, the complete derived dataset can be produced with:
+
+~~~bash
+bash training/teacher_runs/import_all_batches.sh
+~~~
+
+The final cumulative output is \`artifacts/teacher/gpt6-batch-005-dataset.jsonl\`. The script requires the \`memora\` CLI to be installed in the active environment and writes only new files; it will not overwrite existing outputs. It does not need an OpenAI API key or reviewer credential because it only imports the committed candidate JSONL files.
+
+The candidate annotations remain \`proposed\` with \`review=null\`. The next section explains how to export them as teacher-generated distillation targets without confusing them with human-signed gold labels.
 
 Create a bounded prompt pack for the training partition:
 
@@ -172,7 +197,31 @@ memora teacher-data-export --input training/seed/reviewed.jsonl --output trainin
 
 Use `--split test` only for final evaluation. The exporter validates all review signatures and evidence first, then includes only signed `accepted` records in the requested split. It excludes proposed and rejected records and refuses to create an empty export. Each output row has `input_text` and a structured `target`; it deliberately omits reviewer credentials and signatures. The format is model/provider neutral and does not assume a specific neural architecture.
 
-The current starter corpus has no accepted annotations, so all three export commands will refuse to create a training/evaluation file until a reviewer has approved at least one example in that split. That is intentional; do not bypass the gate by manually changing the status field.
+The human-gold `teacher-data-export` command refuses to create an export until a reviewer has signed at least one accepted example in that split. The separate `teacher-data-export-candidates` command exports GPT-6 teacher-generated targets for distillation, with provenance preserved and no human-review claim. Do not manually change `annotation_status` to bypass either contract.
+
+
+### Export GPT-6 teacher supervision for distillation
+
+After the cumulative import above, export each split from the same derived dataset:
+
+~~~bash
+memora teacher-data-export-candidates \\
+  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \\
+  --output artifacts/teacher/gpt6-train-distillation.jsonl \\
+  --split train
+
+memora teacher-data-export-candidates \\
+  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \\
+  --output artifacts/teacher/gpt6-validation-reference.jsonl \\
+  --split validation
+
+memora teacher-data-export-candidates \\
+  --input artifacts/teacher/gpt6-batch-005-dataset.jsonl \\
+  --output artifacts/teacher/gpt6-test-reference.jsonl \\
+  --split test
+~~~
+
+This export includes only records imported by the exact GPT-6 prompt version. Each row carries \`supervision_source=teacher_generated\`, \`teacher_id\` and \`teacher_version\`. It does not set \`annotation_status=accepted\`, create a human signature or change the canonical seed file. Use the train export for teacher-student optimization. Validation/test exports are teacher references only; metrics against them measure agreement with GPT-6 and do not establish factual accuracy. Do not mix the held-out splits into training.
 
 ## Evaluate a student model
 
