@@ -42,3 +42,19 @@ MiniLM embeddings support similarity retrieval; they do not extract claims. For 
 Configure the API process with `MEMORA_DEEPSEEK_API_KEYS`, a JSON object mapping opaque provider IDs to secrets. The default model is `deepseek-flash`; `MEMORA_DEEPSEEK_MODEL`, `MEMORA_DEEPSEEK_BASE_URL`, `MEMORA_DEEPSEEK_TIMEOUT_SECONDS`, `MEMORA_DEEPSEEK_MAX_TOKENS` and `MEMORA_DEEPSEEK_COOLDOWN_SECONDS` are optional overrides. Keys remain in process environment/secret storage and are not written to SQLite. Every extraction request sends the full episode text to the configured endpoint; only enable this for data approved for external processing. The adapter rejects HTTP redirects to prevent forwarding bearer credentials to a different origin.
 
 Extraction is opt-in. The `/v1/bc` request must set `run_extraction: true`, or call `POST /v1/episodes/{episode_id}/extract`. The provider pool observes the per-instance cooldown. A successful JSON response is only a proposal: invalid evidence spans, attribution or schema are rejected by MEMORA.
+
+
+## Local Phase 3A entity-span student
+
+The first student is a dependency-light CPU model, not an embedding encoder or instruction-following model. It uses an averaged perceptron to detect source-extractive entity spans and classify coarse entity types. It intentionally returns an empty claims array; it does not infer relations, evidence, attribution, polarity, time, aliases or entity coreference.
+
+CI trains it from the 30-record GPT-6 distillation train export and selects/reports against the 10-record validation export. The resulting `gpt6-entity-student-phase3a` artifact contains `entity-student-v1.json`, validation predictions and a teacher-agreement report. The 10-record test set is not used by this job.
+
+To opt into the model in the default API app, set:
+
+```bash
+export MEMORA_STUDENT_MODEL_PATH=/path/to/entity-student-v1.json
+uvicorn memora.api.app:app --workers 1
+```
+
+When this variable is unset, the existing optional DeepSeek provider remains the default. The student's mention confidence is a fixed, uncalibrated placeholder; do not interpret it as a probability. GPT teacher agreement is not a substitute for independent human reference labels.

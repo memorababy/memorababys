@@ -581,6 +581,7 @@ def test_teacher_supervision_export_is_separate_from_human_accepted_export():
     assert rows[0]["teacher_id"] == "gpt-6"
     assert rows[0]["teacher_version"] == "gpt-6-prompt-v1"
     assert rows[0]["input_text"] == 'Ada said, "I like pears."'
+    assert rows[0]["source_sha256"] == hashlib.sha256(rows[0]["input_text"].encode("utf-8")).hexdigest()
     assert "review" not in rows[0]
     assert "signature" not in exported
 

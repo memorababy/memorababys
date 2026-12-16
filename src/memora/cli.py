@@ -24,6 +24,7 @@ from memora.redaction import (
     write_redaction_ledger,
 )
 from memora.startup import initialize
+from memora.student import evaluate_entity_student, student_model_from_json, student_model_to_json, train_entity_student
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
 from memora.teacher_dataset import (
@@ -112,6 +113,28 @@ def build_parser() -> argparse.ArgumentParser:
     teacher_import.add_argument("--candidates", type=Path, required=True, help="GPT's JSONL-only response")
     teacher_import.add_argument("--output", type=Path, required=True, help="new proposal dataset; never overwritten")
 
+    student_train = subparsers.add_parser(
+        "student-train",
+        help="train the CPU-only entity-span student and report teacher agreement on validation",
+    )
+    student_train.add_argument("--train", type=Path, required=True)
+    student_train.add_argument("--validation", type=Path, required=True)
+    student_train.add_argument("--model-output", type=Path, required=True)
+    student_train.add_argument("--validation-predictions", type=Path, required=True)
+    student_train.add_argument("--validation-report", type=Path, required=True)
+    student_train.add_argument("--epochs", type=int, default=20)
+    student_train.add_argument("--seed", type=int, default=13)
+
+    student_evaluate = subparsers.add_parser(
+        "student-evaluate",
+        help="evaluate a frozen entity-span student against GPT teacher validation/test references",
+    )
+    student_evaluate.add_argument("--model", type=Path, required=True)
+    student_evaluate.add_argument("--dataset", type=Path, required=True)
+    student_evaluate.add_argument("--split", choices=("validation", "test"), required=True)
+    student_evaluate.add_argument("--predictions", type=Path, required=True)
+    student_evaluate.add_argument("--report", type=Path, required=True)
+
     semantic_index = subparsers.add_parser(
         "semantic-index",
         help="download/warm MiniLM and index existing episode segments and claim renderings",
@@ -153,6 +176,40 @@ def _publish_new_file(temporary_path: Path, output_path: Path, *, conflict_error
     except FileExistsError as exc:
         raise ValueError(conflict_error) from exc
     temporary_path.unlink()
+
+
+def _publish_student_outputs(outputs: dict[Path, str]) -> None:
+    """Publish new model/report files without overwriting existing paths."""
+    paths = list(outputs)
+    if len({path.resolve() for path in paths}) != len(paths):
+        raise ValueError("student_output_paths_must_be_distinct")
+    if any(path.exists() for path in paths):
+        raise ValueError("student_output_already_exists")
+    temporaries: list[tuple[Path, Path]] = []
+    published: list[Path] = []
+    try:
+        for output_path, content in outputs.items():
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=output_path.parent,
+                prefix=f".{output_path.name}.", suffix=".tmp", delete=False,
+            ) as handle:
+                temporary_path = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temporaries.append((temporary_path, output_path))
+        for temporary_path, output_path in temporaries:
+            _publish_new_file(
+                temporary_path, output_path, conflict_error="student_output_already_exists"
+            )
+            published.append(output_path)
+    except (OSError, ValueError):
+        for output_path in published:
+            output_path.unlink(missing_ok=True)
+        for temporary_path, _ in temporaries:
+            temporary_path.unlink(missing_ok=True)
+        raise
 
 
 def _backup_report_payload(report: BackupReport) -> dict[str, object]:
@@ -487,6 +544,55 @@ def main() -> int:
                 json.dumps({"status": "error", "code": "dataset_review_failed", "detail": str(exc)}),
                 file=sys.stderr,
             )
+            return 2
+
+    if args.command == "student-train":
+        try:
+            result = train_entity_student(
+                args.train.read_text(encoding="utf-8"),
+                args.validation.read_text(encoding="utf-8"),
+                epochs=args.epochs,
+                seed=args.seed,
+            )
+            _publish_student_outputs({
+                args.model_output: student_model_to_json(result.model),
+                args.validation_predictions: result.validation_predictions_jsonl,
+                args.validation_report: json.dumps(result.validation_report, ensure_ascii=False, indent=2) + "\n",
+            })
+            print(json.dumps({
+                "status": "ok",
+                "algorithm": result.model.algorithm,
+                "training_examples": len(result.model.training_example_ids),
+                "validation_examples": result.validation_report["examples"],
+                "model": str(args.model_output),
+                "validation_report": str(args.validation_report),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "student_training_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "student-evaluate":
+        try:
+            model = student_model_from_json(args.model.read_text(encoding="utf-8"))
+            report, predictions = evaluate_entity_student(
+                model, args.dataset.read_text(encoding="utf-8"), expected_split=args.split
+            )
+            _publish_student_outputs({
+                args.predictions: predictions,
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+            })
+            print(json.dumps({
+                "status": "ok", "split": args.split, "examples": report["examples"],
+                "report": str(args.report), "predictions": str(args.predictions),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "student_evaluation_failed", "detail": str(exc)
+            }), file=sys.stderr)
             return 2
 
     settings = Settings.from_env()

@@ -103,6 +103,41 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  student-model-package:
+    needs: teacher-data-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install MEMORA
+        run: python -m pip install -e .
+      - name: Download the validated GPT-6 teacher dataset
+        uses: actions/download-artifact@v7
+        with:
+          name: gpt6-teacher-distillation-data
+          path: artifacts/teacher
+      - name: Train entity-only student and evaluate on validation
+        run: |
+          mkdir -p artifacts/student
+          memora student-train \
+            --train artifacts/teacher/gpt6-train-distillation.jsonl \
+            --validation artifacts/teacher/gpt6-validation-reference.jsonl \
+            --model-output artifacts/student/entity-student-v1.json \
+            --validation-predictions artifacts/student/gpt6-validation-predictions.jsonl \
+            --validation-report artifacts/student/gpt6-validation-report.json \
+            --epochs 20 \
+            --seed 13
+      - name: Upload Phase 3A student and validation report
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpt6-entity-student-phase3a
+          path: artifacts/student/
+          if-no-files-found: error
+          retention-days: 30
+
   full-benchmark:
     runs-on: ubuntu-latest
     steps:

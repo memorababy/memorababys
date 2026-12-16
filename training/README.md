@@ -8,7 +8,7 @@ Every seed annotation is marked `proposed`. That status is deliberate: neither s
 
 There are two distinct supervision lanes. **Teacher distillation:** the GPT-6 source-only prompts produce model targets, which can be exported with `supervision_source=teacher_generated`; these are suitable for a teacher-student experiment, not gold-label claims. **Human-verified reference data:** a reviewer inspects the original text and signs an explicit accept/reject decision; only signed accepted records enter the human-gold export. In either lane, train is for optimization, validation is for model selection, and test is reserved for final evaluation. Never tune prompts, thresholds or weights against test.
 
-The current repository implements proposal validation, signed human review and safe export. It does **not** yet implement gradient training, choose a student architecture, download model weights or claim that MEMORA has learned from these examples. That work starts only after the reviewed dataset and an independent evaluation protocol justify it.
+Phase 3A now implements a small CPU-only entity-span student using an averaged structured perceptron with BIO mention boundaries and a second coarse entity-type classifier. It trains only on the 30 train teacher exports and reports agreement on the 10 validation examples. The student predicts source-extractive entity mentions only; claims are always empty, so the first model does not infer relations, predicate values, evidence, speaker attribution, polarity or time. No heavyweight ML runtime is required. This is a feasibility baseline, not a production extractor or human-verified model.
 
 ## Dataset format
 
@@ -245,3 +245,27 @@ memora teacher-data-evaluate --dataset training/seed/reviewed.jsonl --prediction
 The report includes micro-precision/recall/F1 for entity mentions, claim cores and exact evidence spans, plus accuracy for polarity, temporal values, assertion mode, hedging and attribution chains. Entity references in claim scoring are aligned by their first mention anchor, while all mention spans are scored independently. Missing predictions count as abstentions. Use validation results for model selection; reserve the test split for final reporting and do not tune on it.
 
 The current corpus contains no signed accepted labels, so evaluation is intentionally unavailable until a reviewer has curated examples in the requested split. See [decision 0011](../docs/decisions/0011-leakage-safe-student-evaluation.md) for the metric and split contract.
+
+
+## Phase 3A: entity-span student
+
+The `memora student-train` command trains the first local student from the provenance-checked GPT-6 train export and evaluates only on the validation export:
+
+```bash
+memora student-train \
+  --train artifacts/teacher/gpt6-train-distillation.jsonl \
+  --validation artifacts/teacher/gpt6-validation-reference.jsonl \
+  --model-output artifacts/student/entity-student-v1.json \
+  --validation-predictions artifacts/student/gpt6-validation-predictions.jsonl \
+  --validation-report artifacts/student/gpt6-validation-report.json \
+  --epochs 20 \
+  --seed 13
+```
+
+The model is a deterministic, CPU-only averaged perceptron. One token classifier predicts BIO mention boundaries; a second classifier predicts coarse entity types for detected spans. Tokenization and output offsets use Python Unicode character indices, matching the dataset's zero-based, end-exclusive evidence convention. Training refuses source-hash mismatches, wrong teacher provenance, malformed targets, and train/validation group leakage. Output files are created atomically and are never overwritten.
+
+The local `LocalEntityStudentProvider` implements MEMORA's existing extraction-provider interface. Set `MEMORA_STUDENT_MODEL_PATH` to the trained JSON model file to opt into this local entity-only provider for the default API app. When unset, the existing configured DeepSeek provider behavior is unchanged. The model emits an uncalibrated fixed mention-confidence placeholder and creates no claims; it does not resolve coreference or merge repeated mentions into persistent entities.
+
+The CI job `student-model-package` downloads the validated Phase 2 teacher artifact, trains this model, evaluates validation agreement, and uploads `gpt6-entity-student-phase3a` for 30 days. It does not evaluate the test export. The test partition remains reserved until the architecture and model-selection choices are frozen.
+
+Teacher-agreement reports are not objective accuracy scores: all current targets were produced by GPT-6 and remain unsigned proposals. Human-signed references continue to use the separate `teacher-data-evaluate` path.
