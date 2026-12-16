@@ -126,9 +126,9 @@ def bc_text(
     occurred_at: datetime | None = None,
     clock: Any = None,
 ) -> BCResult:
-    """Find old memories related to a messy paragraph and optionally store that paragraph.
+    """Store a paragraph, then find memories related to it.
 
-    Retrieval happens before persistence, so the current request cannot match itself.
+    Retrieval happens after persistence, so the current request may match itself.
     External extraction is opt-in because remote model inference is not compatible with
     a strict low-latency path. A supplied structured extraction can be validated inline.
     """
@@ -136,33 +136,15 @@ def bc_text(
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must contain at least one non-whitespace character")
 
-    semantic_active = embedder is not None
-    query_embeddings = None
-    if embedder is not None:
-        try:
-            query_chunks = semantic_query_chunks(text)
-            query_embeddings = embedder.embed(query_chunks)
-            if len(query_embeddings) != len(query_chunks):
-                raise ValueError("embedding provider returned the wrong number of query vectors")
-        except Exception:
-            # Preserve the fast lexical/graph fallback if optional inference is unavailable.
-            semantic_active = False
-            query_embeddings = None
-    retrieval = retrieve_text(
-        connection,
-        settings,
-        text,
-        limit=limit,
-        max_hops=max_hops,
-        query_embeddings=query_embeddings,
-        embedding_model_id=embedder.model_id if semantic_active and embedder is not None else None,
-    )
-
     ingest_result: IngestResult | None = None
     extraction_run_id: str | None = None
     extraction_stats: dict[str, Any] | None = None
     extraction_status = "not_requested"
     indexing_status = "not_enabled"
+    semantic_active = embedder is not None
+
+    # Store first. BC is a write-then-read operation: the paragraph that was
+    # just ingested is part of the memory state being searched.
     if store_input:
         ingest_result = ingest_text(
             connection,
@@ -172,7 +154,7 @@ def bc_text(
             idempotency_key=idempotency_key,
             clock=clock,
         )
-        if semantic_active and embedder is not None:
+        if embedder is not None:
             try:
                 indexed = index_episode_embeddings(
                     connection,
@@ -183,6 +165,8 @@ def bc_text(
                 )
                 indexing_status = "indexed" if indexed else "already_indexed"
             except Exception:
+                # Vectors are derived data and can be rebuilt; never lose the
+                # canonical episode because optional indexing failed.
                 indexing_status = "failed_rebuildable"
 
         if extraction is not None:
@@ -208,7 +192,7 @@ def bc_text(
             "provided_payload_validated",
             "provider_extraction_completed",
         }
-        if semantic_active and embedder is not None and extraction_completed:
+        if embedder is not None and extraction_completed:
             try:
                 index_episode_claim_embeddings(
                     connection,
@@ -219,6 +203,30 @@ def bc_text(
                 )
             except Exception:
                 indexing_status = "partial_rebuildable" if indexing_status.startswith("indexed") else "failed_rebuildable"
+
+    # Query embeddings are computed after ingest/indexing so semantic retrieval
+    # can consider the newly stored episode, just like lexical retrieval does.
+    query_embeddings = None
+    if embedder is not None:
+        try:
+            query_chunks = semantic_query_chunks(text)
+            query_embeddings = embedder.embed(query_chunks)
+            if len(query_embeddings) != len(query_chunks):
+                raise ValueError("embedding provider returned the wrong number of query vectors")
+        except Exception:
+            # Preserve the lexical/graph fallback if optional inference is unavailable.
+            semantic_active = False
+            query_embeddings = None
+
+    retrieval = retrieve_text(
+        connection,
+        settings,
+        text,
+        limit=limit,
+        max_hops=max_hops,
+        query_embeddings=query_embeddings,
+        embedding_model_id=embedder.model_id if semantic_active and embedder is not None else None,
+    )
 
     related = _related_items(retrieval, limit)
     return BCResult(
