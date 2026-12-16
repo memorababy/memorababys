@@ -99,7 +99,7 @@ The caller-owned state API is exposed separately from the server-managed databas
 
 - `retrieve(text, database_state)` requires a supplied, valid SQLite state containing at least one episode in the selected namespace. Missing state or an empty memory database is an error; MEMORA does not invent a search corpus.
 - `ingest(text, database_state?)` restores the supplied state when present. When omitted, MEMORA creates a fresh database. It stores the text and returns the updated state.
-- `wrapped(text, database_state?)` with text only creates a database, ingests and returns the database state. When state is supplied, it ingests first, then retrieves from the updated database and returns the updated state plus related context.
+- `wrapped(text, database_state?)` (`POST /v1/state/wrapped`, also aliased as `/v1/state/bc`) with text only creates a database, ingests and returns the database state. When state is supplied, it ingests first, then retrieves from the updated database and returns the updated state plus related context.
 
 The transfer representation is an opaque base64-encoded SQLite database image, not raw SQL. MEMORA validates SQLite integrity, migration checksums and application invariants before operating on a supplied image. The portable image is size-bounded and contains the full database contents, so it must be handled as sensitive memory data. The separate `/v1/*` endpoints continue to use the service's configured persistent database.
 
