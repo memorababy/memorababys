@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
 
@@ -523,3 +524,81 @@ def test_api_bc_retrieves_semantic_fragment_and_stores_messy_paragraph(tmp_path)
             for item in payload["related"]
         )
         assert payload["elapsed_ms"] >= 0
+
+
+
+def test_bc_provider_inference_runs_without_an_open_database_connection(tmp_path, monkeypatch):
+    from memora import api as api_package
+    from memora.api import app as app_module
+    from memora.extractors import ProviderOutput
+
+    settings = _settings(database_path=tmp_path / "bc-provider.sqlite3", namespace="bc-provider")
+    active_connections = 0
+    original_connect = app_module.connect
+
+    @contextmanager
+    def tracked_connect(*args, **kwargs):
+        nonlocal active_connections
+        connection = original_connect(*args, **kwargs)
+        active_connections += 1
+        try:
+            yield connection
+        finally:
+            connection.close()
+            active_connections -= 1
+
+    monkeypatch.setattr(app_module, "connect", tracked_connect)
+
+    class ConnectionAwareProvider:
+        provider_id = "fake-deepseek"
+
+        def __init__(self):
+            self.calls = []
+
+        def extract(self, source_text):
+            assert active_connections == 0
+            self.calls.append(source_text)
+            return ProviderOutput(
+                "deepseek.test",
+                "mock-v1",
+                {"entities": [], "claims": []},
+            )
+
+    provider = ConnectionAwareProvider()
+    with TestClient(
+        create_app(settings, extraction_provider=provider),
+        headers={"X-Memora-API-Key": API_TOKEN},
+    ) as client:
+        response = client.post(
+            "/v1/bc",
+            json={"text": "A synthetic source episode.", "run_extraction": True},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["extraction_status"] == "provider_extraction_completed"
+    assert payload["extraction_run_id"]
+    assert provider.calls == ["A synthetic source episode."]
+    assert active_connections == 0
+
+
+def test_bc_rejects_extraction_when_input_is_not_stored(tmp_path):
+    settings = _settings(database_path=tmp_path / "bc-no-store.sqlite3", namespace="bc-no-store")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/bc",
+            json={"text": "A synthetic source episode.", "store_input": False, "run_extraction": True},
+        )
+    assert response.status_code == 422
+    assert response.json()["detail"] == {"code": "bc_extraction_requires_stored_input"}
+
+
+def test_default_extraction_provider_reads_environment_keys(monkeypatch):
+    from memora.api.app import _default_extraction_provider
+    from memora.extractors import ProviderPool
+
+    monkeypatch.setenv("MEMORA_DEEPSEEK_API_KEYS", '{"instance-a":"sk-test-one","instance-b":"sk-test-two"}')
+    monkeypatch.setenv("MEMORA_DEEPSEEK_COOLDOWN_SECONDS", "60")
+    provider = _default_extraction_provider()
+
+    assert isinstance(provider, ProviderPool)
+    assert provider.provider_ids == ("instance-a", "instance-b")
