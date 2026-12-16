@@ -88,7 +88,10 @@ def test_teacher_prompt_pack_contains_source_only_tasks_and_split_filter():
 
 
 def test_teacher_prompt_pack_caps_batch_and_rejects_empty_split():
-    records = [_record(f"teacher-{index:03}", "train") for index in range(1, 4)]
+    records = [
+        _record(f"teacher-{index:03}", "train", f'Ada said, "I like pears." Example {index}.')
+        for index in range(1, 4)
+    ]
     prompt = json.loads(build_teacher_prompt_manifest(_dataset(*records), split="train", limit=2))
     assert len(prompt["tasks"]) == 2
 
@@ -214,13 +217,15 @@ def test_teacher_import_cannot_replace_human_accepted_annotation():
         decision="accepted",
     )
     dataset = _dataset(signed)
+    from memora.teacher_pipeline import _TEACHER_INSTRUCTIONS
+
     manifest = {
         "schema_version": 1,
         "teacher_id": "gpt-6",
         "teacher_version": "gpt-6-prompt-v1",
         "dataset_sha256": hashlib.sha256(dataset.encode("utf-8")).hexdigest(),
         "split": "train",
-        "instructions": "teacher instructions",
+        "instructions": _TEACHER_INSTRUCTIONS,
         "tasks": [{
             "example_id": record["example_id"],
             "group_id": record["group_id"],
