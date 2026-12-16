@@ -574,6 +574,7 @@ def create_app(
                     active,
                     request.text,
                     embedder=embedding_provider,
+                    caller_id=_api_access,
                     extraction_provider=None if defer_provider else extraction_provider,
                     extraction=request.extraction,
                     run_extraction=False if defer_provider else request.run_extraction,
@@ -637,7 +638,9 @@ def create_app(
             if exc.code == "provider_call_failed":
                 raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
             raise HTTPException(status_code=422, detail={"code": exc.code}) from exc
-        return result.to_dict()
+        payload = result.to_dict()
+        payload["related_text"] = _related_context_text(result.related)
+        return payload
 
     @app.post("/v1/state/ingest")
     def state_ingest_endpoint(
@@ -790,6 +793,7 @@ def create_app(
                     active,
                     request.text,
                     embedder=embedding_provider,
+                    caller_id=_api_access,
                     extraction=request.extraction,
                     store_input=True,
                     limit=request.limit,
