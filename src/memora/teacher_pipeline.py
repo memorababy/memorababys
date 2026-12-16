@@ -33,6 +33,16 @@ _MAX_PROMPT_TASKS = 50
 _MAX_PROMPT_BYTES = 5 * 1024 * 1024
 _MAX_CANDIDATE_BYTES = 5 * 1024 * 1024
 
+_ENTITY_PREDICATES = {
+    "lives_in",
+    "works_for",
+    "located_in",
+    "member_of",
+    "participated_in",
+    "related_to",
+}
+_REGISTERED_PREDICATES = _ENTITY_PREDICATES | {"has_attribute"}
+
 
 class PromptTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -68,7 +78,7 @@ Entity objects:
 Use distinct refs for distinct people even if they share the same name. Mention offsets are zero-based Python Unicode code-point offsets with an exclusive end; offsets must identify the exact name/mention characters. Do not create aliases or identity links that the text does not establish. Include only entities needed to express supported claims or materially useful source context.
 
 Claim objects:
-{"subject_ref":"entity_ref","predicate_id":"has_attribute|lives_in|works_for|member_of|participated_in|located_in|...","object_entity_ref":"entity_ref"}
+{"subject_ref":"entity_ref","predicate_id":"has_attribute|lives_in|works_for|located_in|member_of|participated_in|related_to","object_entity_ref":"entity_ref"}
 OR use "object_value" instead of "object_entity_ref" for a literal value. Never supply both. Include "polarity":"negated" for an explicit negative assertion; otherwise use "affirmed". Include valid_from/valid_to and their precision only when the text supports a time boundary. Supported precision values are year, month, day, instant, approximate, unknown.
 
 Every claim must have at least one evidence item:
@@ -253,6 +263,15 @@ def import_teacher_proposals_jsonl(
         }
         try:
             extraction = ExtractionPayload.model_validate(extraction_data)
+            if any(entity.existing_entity_id is not None or entity.identifier is not None for entity in extraction.entities):
+                raise ValueError("teacher_cannot_assign_database_entity_identity")
+            for claim in extraction.claims:
+                if claim.predicate_id not in _REGISTERED_PREDICATES:
+                    raise ValueError("teacher_predicate_not_registered")
+                if claim.predicate_id == "has_attribute" and claim.object_entity_ref is not None:
+                    raise ValueError("teacher_predicate_object_kind_mismatch")
+                if claim.predicate_id in _ENTITY_PREDICATES and claim.object_entity_ref is None:
+                    raise ValueError("teacher_predicate_object_kind_mismatch")
             if any(not entity.mentions for entity in extraction.entities):
                 raise ValueError("teacher_entity_requires_source_mention")
             validate_extraction_payload(task.source_text, extraction)
