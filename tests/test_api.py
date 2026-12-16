@@ -528,7 +528,6 @@ def test_api_bc_retrieves_semantic_fragment_and_stores_messy_paragraph(tmp_path)
 
 
 def test_bc_provider_inference_runs_without_an_open_database_connection(tmp_path, monkeypatch):
-    from memora import api as api_package
     from memora.api import app as app_module
     from memora.extractors import ProviderOutput
 
