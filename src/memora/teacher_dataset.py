@@ -439,5 +439,5 @@ def export_teacher_supervision_jsonl(
 
     if not exported:
         raise ValueError(f"no_gpt6_teacher_supervision_in_{split}_split")
-    return "\\n".join(exported) + "\\n"
+    return "\n".join(exported) + "\n"
 
