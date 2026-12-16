@@ -362,10 +362,12 @@ def test_unicode_source_offsets_are_python_character_offsets():
 
 def test_ambiguous_decision_heads_abstain_independently():
     def relation_row(example_id: str, group_id: str, text: str, subject: str, org: str, polarity: str) -> dict:
-        entities = _entities(text, (subject.casefold(), "person", subject, 0), (org.casefold(), "organization", org, 0))
+        subject_ref = subject.casefold().replace(" ", "_")
+        object_ref = org.casefold().replace(" ", "_")
+        entities = _entities(text, (subject_ref, "person", subject, 0), (object_ref, "organization", org, 0))
         claim = _claim(
-            text, subject_ref=subject.casefold(), predicate_id="works_for",
-            object_entity_ref=org.casefold(), polarity=polarity,
+            text, subject_ref=subject_ref, predicate_id="works_for",
+            object_entity_ref=object_ref, polarity=polarity,
         )
         return _row(example_id, group_id, "train", text, entities, [claim])
 
