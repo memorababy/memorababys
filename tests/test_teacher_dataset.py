@@ -8,6 +8,7 @@ import pytest
 
 from memora.teacher_dataset import (
     export_accepted_teacher_data_jsonl,
+    export_teacher_supervision_jsonl,
     reviewer_id_for_token,
     reviewer_tokens_from_env,
     sign_teacher_dataset_record,
@@ -557,3 +558,34 @@ def test_teacher_batch_three_covers_relations_time_and_abstention_cases():
     assert iris["mode"] == "reported"
     assert iris["hedged"] is True
     assert iris["time_notes"] == {"relative_time": "tomorrow"}
+
+def test_teacher_supervision_export_is_separate_from_human_accepted_export():
+    teacher_train = _record('Ada said, "I like pears."', example_id="teacher-train")
+    teacher_train["teacher_version"] = "gpt-6-prompt-v1"
+    seed_train = _record('Ada said, "I like pears."', example_id="seed-train")
+    validation = _record(
+        'Ada said, "I like pears."',
+        example_id="teacher-validation",
+        group_id="teacher-validation-group",
+        split="validation",
+    )
+    validation["teacher_version"] = "gpt-6-prompt-v1"
+
+    dataset = _jsonl(teacher_train, seed_train, validation)
+    exported = export_teacher_supervision_jsonl(dataset, split="train")
+    rows = [json.loads(line) for line in exported.splitlines() if line.strip()]
+
+    assert len(rows) == 1
+    assert rows[0]["example_id"] == "teacher-train"
+    assert rows[0]["supervision_source"] == "teacher_generated"
+    assert rows[0]["teacher_id"] == "gpt-6"
+    assert rows[0]["teacher_version"] == "gpt-6-prompt-v1"
+    assert rows[0]["input_text"] == 'Ada said, "I like pears."'
+    assert "review" not in rows[0]
+    assert "signature" not in exported
+
+    validation_export = export_teacher_supervision_jsonl(dataset, split="validation")
+    assert json.loads(validation_export)["example_id"] == "teacher-validation"
+    with pytest.raises(ValueError, match="no_gpt6_teacher_supervision_in_test_split"):
+        export_teacher_supervision_jsonl(dataset, split="test")
+
