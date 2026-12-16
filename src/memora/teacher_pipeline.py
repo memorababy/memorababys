@@ -204,6 +204,8 @@ def import_teacher_proposals_jsonl(
     manifest = TeacherPromptManifest.model_validate(
         _strict_json_object(manifest_content, error_code="teacher_manifest_invalid")
     )
+    if manifest.instructions != _TEACHER_INSTRUCTIONS:
+        raise ValueError("teacher_manifest_instructions_mismatch")
     actual_dataset_hash = hashlib.sha256(dataset_content.encode("utf-8")).hexdigest()
     if not hmac_compare_hex(actual_dataset_hash, manifest.dataset_sha256):
         raise ValueError("teacher_manifest_dataset_changed")
