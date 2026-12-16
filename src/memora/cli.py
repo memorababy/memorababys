@@ -34,6 +34,10 @@ from memora.teacher_dataset import (
     split_jsonl_lines,
     validate_teacher_dataset_jsonl,
 )
+from memora.teacher_pipeline import (
+    build_teacher_prompt_manifest,
+    import_teacher_proposals_jsonl,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -79,6 +83,24 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--dataset", type=Path, required=True)
     evaluate.add_argument("--predictions", type=Path, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), required=True)
+
+    prompt = subparsers.add_parser(
+        "teacher-data-prompt",
+        help="create a source-only GPT prompt pack for one synthetic dataset split",
+    )
+    prompt.add_argument("--input", type=Path, required=True)
+    prompt.add_argument("--output", type=Path, required=True)
+    prompt.add_argument("--split", choices=("train", "validation", "test"), required=True)
+    prompt.add_argument("--limit", type=int, default=10)
+
+    teacher_import = subparsers.add_parser(
+        "teacher-data-import",
+        help="validate and import GPT-generated proposals without approving them",
+    )
+    teacher_import.add_argument("--input", type=Path, required=True, help="current canonical proposal dataset")
+    teacher_import.add_argument("--manifest", type=Path, required=True, help="unchanged prompt manifest sent to GPT")
+    teacher_import.add_argument("--candidates", type=Path, required=True, help="GPT's JSONL-only response")
+    teacher_import.add_argument("--output", type=Path, required=True, help="new proposal dataset; never overwritten")
 
     semantic_index = subparsers.add_parser(
         "semantic-index",
@@ -207,6 +229,89 @@ def main() -> int:
                 export_temporary_path.unlink(missing_ok=True)
             print(
                 json.dumps({"status": "error", "code": "dataset_export_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "teacher-data-prompt":
+        temporary_path: Path | None = None
+        try:
+            if args.input.resolve() == args.output.resolve():
+                raise ValueError("teacher_prompt_output_must_not_overwrite_input")
+            if args.output.exists():
+                raise ValueError("teacher_prompt_output_already_exists")
+            prompt_content = build_teacher_prompt_manifest(
+                args.input.read_text(encoding="utf-8"),
+                split=args.split,
+                limit=args.limit,
+                reviewer_tokens=reviewer_tokens_from_env(),
+            )
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.output.parent,
+                prefix=f".{args.output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                temporary_file.write(prompt_content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            _publish_new_file(temporary_path, args.output, conflict_error="teacher_prompt_output_already_exists")
+            manifest = json.loads(prompt_content)
+            print(json.dumps({
+                "status": "ok",
+                "split": args.split,
+                "tasks": len(manifest["tasks"]),
+                "output": str(args.output),
+                "bytes": len(prompt_content.encode("utf-8")),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+            print(
+                json.dumps({"status": "error", "code": "teacher_prompt_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "teacher-data-import":
+        temporary_path: Path | None = None
+        try:
+            if args.input.resolve() == args.output.resolve():
+                raise ValueError("teacher_import_output_must_not_overwrite_input")
+            if args.output.exists():
+                raise ValueError("teacher_import_output_already_exists")
+            output_content, summary = import_teacher_proposals_jsonl(
+                args.input.read_text(encoding="utf-8"),
+                args.manifest.read_text(encoding="utf-8"),
+                args.candidates.read_text(encoding="utf-8"),
+                reviewer_tokens=reviewer_tokens_from_env(),
+            )
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.output.parent,
+                prefix=f".{args.output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                temporary_file.write(output_content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            _publish_new_file(temporary_path, args.output, conflict_error="teacher_import_output_already_exists")
+            print(json.dumps({**summary, "output": str(args.output)}, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+            print(
+                json.dumps({"status": "error", "code": "teacher_import_failed", "detail": str(exc)}),
                 file=sys.stderr,
             )
             return 2
