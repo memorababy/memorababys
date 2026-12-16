@@ -582,9 +582,9 @@ def test_github_owner_comment_attestation_accepts_only_exact_approved_record():
         "created_at": "2026-12-16T21:48:15Z",
         "user": {"login": "memorababy"},
         "body": (
-            "Owner approval recorded.\\n\\n<!-- MEMORA-DATASET-APPROVAL-V1\\n"
+            "Owner approval recorded.\n\n<!-- MEMORA-DATASET-APPROVAL-V1\n"
             + json.dumps(approval, sort_keys=True)
-            + "\\n-->"
+            + "\n-->"
         ),
     }
     content = _jsonl(signed)
@@ -625,7 +625,7 @@ def test_github_owner_comment_attestation_rejects_tampering_and_wrong_author():
         "html_url": "https://github.com/memorabababy/memorababys/pull/61#issuecomment-7786859211",
         "created_at": "2026-12-16T21:48:15Z",
         "user": {"login": "memorababy"},
-        "body": "<!-- MEMORA-DATASET-APPROVAL-V1\\n" + json.dumps(approval) + "\\n-->",
+        "body": "<!-- MEMORA-DATASET-APPROVAL-V1\n" + json.dumps(approval) + "\n-->",
     }
 
     tampered = json.loads(_jsonl(signed))
