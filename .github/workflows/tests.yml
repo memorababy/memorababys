@@ -77,6 +77,32 @@ jobs:
               raise SystemExit(f"wheel applied {applied} migrations, expected {len(expected)}")
           PY
 
+  teacher-data-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install MEMORA
+        run: python -m pip install -e .
+      - name: Import all GPT-6 teacher batches cumulatively
+        run: bash training/teacher_runs/import_all_batches.sh
+      - name: Export teacher distillation and held-out reference splits
+        run: |
+          dataset="artifacts/teacher/gpt6-batch-005-dataset.jsonl"
+          memora teacher-data-validate --input "$dataset"
+          memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-train-distillation.jsonl --split train
+          memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-validation-reference.jsonl --split validation
+          memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-test-reference.jsonl --split test
+      - name: Upload reproducible teacher dataset
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpt6-teacher-distillation-data
+          path: artifacts/teacher/
+          if-no-files-found: error
+          retention-days: 30
+
   full-benchmark:
     runs-on: ubuntu-latest
     steps:
