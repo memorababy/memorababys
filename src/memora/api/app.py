@@ -648,10 +648,6 @@ def _default_embedding_provider() -> EmbeddingProvider | None:
     return MiniLMOnnxEmbedder(intra_op_threads=2)
 
 
-def _default_extraction_provider() -> ExtractionProvider | None:
-    return deepseek_provider_from_env()
-
-
 app = create_app(
     extraction_provider=_default_extraction_provider(),
     embedding_provider=_default_embedding_provider(),
