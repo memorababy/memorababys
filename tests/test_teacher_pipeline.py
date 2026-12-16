@@ -183,7 +183,7 @@ def test_teacher_import_rejects_extra_candidate_fields_and_duplicate_json_keys()
         import_teacher_proposals_jsonl(dataset, manifest, duplicate + chr(10))
 
 
-def test_teacher_import_refuses_to_replace_reviewed_or_rejected_rows():
+def test_teacher_import_rejects_manifest_task_split_tampering():
     record = _record()
     dataset = _dataset(record)
     manifest = json.loads(build_teacher_prompt_manifest(dataset, split="train"))
@@ -199,3 +199,41 @@ def test_teacher_import_requires_jsonl_not_markdown_fences():
 
     with pytest.raises(ValueError, match="invalid_json"):
         import_teacher_proposals_jsonl(dataset, manifest, "```jsonl" + chr(10) + _candidate(record) + "```")
+
+
+
+def test_teacher_import_cannot_replace_human_accepted_annotation():
+    from memora.teacher_dataset import sign_teacher_dataset_record
+
+    record = _record()
+    token = "reviewer-secret-" + "r" * 40
+    signed = sign_teacher_dataset_record(
+        record,
+        reviewer_id="reviewer-one",
+        reviewer_token=token,
+        decision="accepted",
+    )
+    dataset = _dataset(signed)
+    manifest = {
+        "schema_version": 1,
+        "teacher_id": "gpt-6",
+        "teacher_version": "gpt-6-prompt-v1",
+        "dataset_sha256": hashlib.sha256(dataset.encode("utf-8")).hexdigest(),
+        "split": "train",
+        "instructions": "teacher instructions",
+        "tasks": [{
+            "example_id": record["example_id"],
+            "group_id": record["group_id"],
+            "split": record["split"],
+            "source_text": record["source_text"],
+            "source_sha256": record["source_sha256"],
+        }],
+    }
+
+    with pytest.raises(ValueError, match="teacher_manifest_record_not_pending"):
+        import_teacher_proposals_jsonl(
+            dataset,
+            json.dumps(manifest),
+            _candidate(record),
+            reviewer_tokens={"reviewer-one": token},
+        )
