@@ -562,9 +562,9 @@ def test_teacher_batch_three_covers_relations_time_and_abstention_cases():
 def test_teacher_supervision_export_is_separate_from_human_accepted_export():
     teacher_train = _record('Ada said, "I like pears."', example_id="teacher-train")
     teacher_train["teacher_version"] = "gpt-6-prompt-v1"
-    seed_train = _record('Ada said, "I like pears."', example_id="seed-train")
+    seed_train = _record('Ada said, "I like pears today."', example_id="seed-train")
     validation = _record(
-        'Ada said, "I like pears."',
+        'Ada said, "I like pears tomorrow."',
         example_id="teacher-validation",
         group_id="teacher-validation-group",
         split="validation",
