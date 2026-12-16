@@ -47,7 +47,6 @@ from memora.storage.integrity import check_database
 MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024
 
 
-
 def _related_context_text(items: tuple[dict[str, Any], ...]) -> str:
     """Render returned related memories as compact context for a calling model."""
     lines: list[str] = []
@@ -72,7 +71,6 @@ def _related_context_text(items: tuple[dict[str, Any], ...]) -> str:
         elif memory_type == "entity" and isinstance(body, dict):
             lines.append(f"[ENTITY] {body.get('name', '')} ({body.get('entity_type', 'unknown')})")
     return "\n".join(lines)
-
 
 
 class RequestBodyLimitMiddleware:
@@ -284,7 +282,6 @@ class EpisodeResponse(BaseModel):
     occurred_at: str | None
     language: str | None
     segments: list[SegmentResponse]
-
 
 
 def _authenticated_redaction_operator(settings: Settings, authorization: str | None) -> str:
