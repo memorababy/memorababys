@@ -96,7 +96,6 @@ def test_bc_survives_optional_embedding_failure(database):
     assert result.semantic_index_status == "failed_rebuildable"
 
 
-
 def test_bc_retrieves_the_new_episode_after_ingest(database):
     result = bc_text(
         database,
