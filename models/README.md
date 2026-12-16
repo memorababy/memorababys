@@ -33,3 +33,12 @@ memora --database data/memora.sqlite3 semantic-index --limit 1000
 ```
 
 The vectors and locality-sensitive hash buckets are derived SQLite data. They are model-versioned and rebuildable; source episodes and claims remain canonical.
+
+
+## Optional extraction provider
+
+MiniLM embeddings support similarity retrieval; they do not extract claims. For structured extraction, MEMORA includes an optional DeepSeek Chat Completions adapter. It requests JSON mode, disables thinking for this extraction call, then validates the returned object against MEMORA's schema and exact source evidence offsets.
+
+Configure the API process with `MEMORA_DEEPSEEK_API_KEYS`, a JSON object mapping opaque provider IDs to secrets. The default model is `deepseek-flash`; `MEMORA_DEEPSEEK_MODEL`, `MEMORA_DEEPSEEK_BASE_URL`, `MEMORA_DEEPSEEK_TIMEOUT_SECONDS`, `MEMORA_DEEPSEEK_MAX_TOKENS` and `MEMORA_DEEPSEEK_COOLDOWN_SECONDS` are optional overrides. Keys remain in process environment/secret storage and are not written to SQLite.
+
+Extraction is opt-in. The `/v1/bc` request must set `run_extraction: true`, or call `POST /v1/episodes/{episode_id}/extract`. The provider pool observes the per-instance cooldown. A successful JSON response is only a proposal: invalid evidence spans, attribution or schema are rejected by MEMORA.
