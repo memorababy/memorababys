@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from memora.claims import ExtractionPayload
+from memora.claims import ClaimInput, ExtractionPayload
 from memora.teacher_dataset import (
     TeacherDatasetRecord,
     split_jsonl_lines,
