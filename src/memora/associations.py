@@ -5,9 +5,9 @@ They are derived only from entity IDs already validated by the extraction layer.
 """
 from __future__ import annotations
 
-from memora.config import Settings
 from typing import Any
 
+from memora.config import Settings
 
 _ASSOCIATION_LIMIT = 40
 
