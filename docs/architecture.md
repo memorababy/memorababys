@@ -62,7 +62,7 @@ The foundation milestones below are implemented in `main` and covered by the Pyt
 - Verified no-clobber backups/restores, retention pruning, strict API authentication, request-size/concurrency limits, and provider-neutral extraction adapters.
 - Signed teacher review, accepted-only train/validation/test export, leakage checks and student-evaluation metrics.
 
-The GPT teacher prompt/import workflow is now implemented: source-only batches can be prepared for ChatGPT and strict JSONL candidates can be imported as proposals. It does not call a model API, approve its own output, or train a student. The seed corpus remains 50 pending proposals (30 train, 10 validation, 10 test), with zero signed accepted labels and no student weights. Human review remains the gate before model training.
+The GPT teacher prompt/import workflow is now implemented: source-only batches can be prepared for ChatGPT and strict JSONL candidates can be imported as proposals. The first five-task GPT-6 candidate response is stored separately in `training/teacher_runs/batch-001/`; its integration test imports it as proposals without changing the 50-record canonical seed file or making labels training-eligible. The CLI does not call a model API, approve its own output, or train a student. There are zero signed accepted labels and no student weights. Human review remains the gate before model training.
 
 Training remains deliberately unstarted: the seed corpus has 50 synthetic proposals (30 train, 10 validation, 10 test), all pending human review; there are zero accepted labels, no selected embedding model, and no student weights. The next model-stage gate is human review of the proposed corpus. No training command should run before that review and signed acceptance.
 
