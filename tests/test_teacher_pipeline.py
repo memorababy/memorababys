@@ -66,7 +66,7 @@ def _candidate(record: dict) -> str:
 
 def test_teacher_prompt_pack_contains_source_only_tasks_and_split_filter():
     train = _record("teacher-001", "train")
-    validation = _record("teacher-002", "validation", 'Mina said, "I live in Oslo."')
+    validation = _record("teacher-002", "validation", 'Ada said, "I like pears today."')
     manifest_text = build_teacher_prompt_manifest(_dataset(train, validation), split="train", limit=10)
     manifest = json.loads(manifest_text)
 
@@ -119,7 +119,7 @@ def test_teacher_import_requires_dataset_to_match_manifest():
     record = _record()
     dataset = _dataset(record)
     manifest = build_teacher_prompt_manifest(dataset, split="train")
-    changed_dataset = _dataset(record, _record("teacher-002", "train", "A new synthetic note."))
+    changed_dataset = _dataset(record, _record("teacher-002", "train", 'Ada said, "I like pears today."'))
 
     with pytest.raises(ValueError, match="teacher_manifest_dataset_changed"):
         import_teacher_proposals_jsonl(changed_dataset, manifest, _candidate(record))
@@ -138,7 +138,7 @@ def test_teacher_import_rejects_candidate_for_unknown_or_unprompted_example():
 
 def test_teacher_import_rejects_duplicate_and_missing_candidate_rows():
     first = _record("teacher-001")
-    second = _record("teacher-002", "train", 'Mina said, "I live in Oslo."')
+    second = _record("teacher-002", "train", 'Ada said, "I like pears today."')
     dataset = _dataset(first, second)
     manifest = build_teacher_prompt_manifest(dataset, split="train", limit=2)
 
