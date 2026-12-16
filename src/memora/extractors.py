@@ -12,13 +12,13 @@ import os
 import re
 import sqlite3
 import time
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any, NoReturn, Protocol
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 from memora.claims import ExtractionPayload, ExtractionResult, store_extraction
 from memora.config import Settings
