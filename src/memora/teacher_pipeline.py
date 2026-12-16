@@ -196,20 +196,20 @@ def build_teacher_prompt_manifest(
     tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
     validate_teacher_dataset_jsonl(dataset_content, tokens)
 
-    selected: list[dict[str, Any]] = []
+    selected: list[PromptTask] = []
     for line in split_jsonl_lines(dataset_content):
         if not line.strip():
             continue
         record = TeacherDatasetRecord.model_validate(_strict_json_object(line, error_code="dataset_invalid_json"))
         if record.split != split or record.annotation_status != "proposed":
             continue
-        selected.append({
-            "example_id": record.example_id,
-            "group_id": record.group_id,
-            "split": record.split,
-            "source_text": record.source_text,
-            "source_sha256": record.source_sha256,
-        })
+        selected.append(PromptTask(
+            example_id=record.example_id,
+            group_id=record.group_id,
+            split=record.split,
+            source_text=record.source_text,
+            source_sha256=record.source_sha256,
+        ))
         if len(selected) >= limit:
             break
 
@@ -218,8 +218,8 @@ def build_teacher_prompt_manifest(
 
     manifest = TeacherPromptManifest(
         schema_version=1,
-        teacher_id=_TEACHER_ID,
-        teacher_version=_TEACHER_VERSION,
+        teacher_id="gpt-6",
+        teacher_version="gpt-6-prompt-v1",
         dataset_sha256=hashlib.sha256(dataset_content.encode("utf-8")).hexdigest(),
         split=split,
         instructions=_TEACHER_INSTRUCTIONS,
@@ -340,13 +340,13 @@ def import_teacher_proposals_jsonl(
     if missing:
         raise ValueError("teacher_candidates_missing_examples:" + ",".join(missing))
 
-    for example_id, extraction in candidates.items():
+    for example_id, candidate_extraction in candidates.items():
         record = records_by_id[example_id]
         record["teacher_id"] = _TEACHER_ID
         record["teacher_version"] = _TEACHER_VERSION
         record["annotation_status"] = "proposed"
         record["review"] = None
-        record["extraction"] = extraction
+        record["extraction"] = candidate_extraction
 
     output = "".join(
         json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
