@@ -17,6 +17,13 @@ from memora.bc import bc_text
 from memora.claims import ExtractionPayload, store_extraction
 from memora.clock import utc_timestamp
 from memora.config import Settings
+from memora.database_state import (
+    MAX_DATABASE_STATE_BASE64_CHARS,
+    DatabaseStateError,
+    database_has_memories,
+    database_state_connection,
+    encode_database_state,
+)
 from memora.extractors import (
     ExtractionProvider,
     ExtractionProviderError,
@@ -38,6 +45,34 @@ from memora.storage.db import connect
 from memora.storage.integrity import check_database
 
 MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024
+
+
+
+def _related_context_text(items: tuple[dict[str, Any], ...]) -> str:
+    """Render returned related memories as compact context for a calling model."""
+    lines: list[str] = []
+    for item in items:
+        memory_type = item.get("memory_type")
+        body = item.get("content")
+        if memory_type == "claim" and isinstance(body, dict):
+            statement = " ".join(
+                str(body.get(key, "")).strip()
+                for key in ("subject", "predicate", "object")
+                if body.get(key) is not None
+            )
+            if body.get("polarity") == "negative":
+                statement = "NOT " + statement
+            lines.append(f"[CLAIM] {statement}")
+            for evidence in item.get("evidence", []):
+                quote = evidence.get("quote") if isinstance(evidence, dict) else None
+                if quote:
+                    lines.append(f'  Evidence: "{quote}"')
+        elif memory_type == "episode":
+            lines.append(f"[EPISODE] {str(body or '').strip()}")
+        elif memory_type == "entity" and isinstance(body, dict):
+            lines.append(f"[ENTITY] {body.get('name', '')} ({body.get('entity_type', 'unknown')})")
+    return "\\n".join(lines)
+
 
 
 class RequestBodyLimitMiddleware:
@@ -163,6 +198,45 @@ class BCRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+class StateIngestRequest(BaseModel):
+    """Ingest into caller-owned SQLite state, creating a database when omitted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=100_000)
+    database_state: str | None = Field(default=None, max_length=MAX_DATABASE_STATE_BASE64_CHARS)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
+    occurred_at: AwareDatetime | None = None
+    language: str | None = Field(default=None, max_length=512)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class StateRetrieveRequest(BaseModel):
+    """Retrieve from an explicitly supplied, non-empty MEMORA SQLite state."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=100_000)
+    database_state: str = Field(min_length=1, max_length=MAX_DATABASE_STATE_BASE64_CHARS)
+    limit: int = Field(default=10, ge=1, le=50, strict=True)
+    max_hops: int = Field(default=2, ge=0, le=2, strict=True)
+    occurred_after: AwareDatetime | None = None
+    occurred_before: AwareDatetime | None = None
+
+
+class StateBCRequest(BaseModel):
+    """Ingest-only when no state is supplied; ingest-then-retrieve when it is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=100_000)
+    database_state: str | None = Field(default=None, max_length=MAX_DATABASE_STATE_BASE64_CHARS)
+    extraction: ExtractionPayload | None = None
+    limit: int = Field(default=10, ge=1, le=50, strict=True)
+    max_hops: int = Field(default=2, ge=0, le=2, strict=True)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
+
+
 class RedactionPlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -276,6 +350,17 @@ def create_app(
             raise HTTPException(status_code=503, detail={"code": "capacity_exceeded"})
         try:
             with connect(active.database_path, active) as connection:
+                yield connection
+        finally:
+            in_flight.release()
+
+    @contextmanager
+    def portable_connection(encoded_state: str | None = None) -> Iterator[sqlite3.Connection]:
+        """Run one operation against an isolated, caller-owned SQLite snapshot."""
+        if not in_flight.acquire(blocking=False):
+            raise HTTPException(status_code=503, detail={"code": "capacity_exceeded"})
+        try:
+            with database_state_connection(active, encoded_state) as connection:
                 yield connection
         finally:
             in_flight.release()
@@ -433,6 +518,8 @@ def create_app(
         _api_access: ApiAccess,
         connection: ConnectionDependency,
     ) -> dict[str, Any]:
+        if not database_has_memories(connection, active.namespace):
+            raise HTTPException(status_code=409, detail={"code": "database_empty"})
         try:
             query_embeddings = None
             if embedding_provider is not None:
@@ -551,6 +638,183 @@ def create_app(
                 raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
             raise HTTPException(status_code=422, detail={"code": exc.code}) from exc
         return result.to_dict()
+
+    @app.post("/v1/state/ingest")
+    def state_ingest_endpoint(
+        request: StateIngestRequest,
+        _api_access: ApiAccess,
+    ) -> dict[str, Any]:
+        try:
+            with portable_connection(request.database_state) as connection:
+                result = ingest_text(
+                    connection,
+                    active,
+                    request.text,
+                    caller_id=_api_access,
+                    idempotency_key=request.idempotency_key,
+                    occurred_at=request.occurred_at,
+                    language=request.language,
+                    metadata=request.metadata,
+                )
+                if embedding_provider is not None:
+                    try:
+                        index_episode_embeddings(
+                            connection,
+                            active,
+                            result.episode_id,
+                            embedding_provider,
+                            created_at=utc_timestamp(),
+                        )
+                    except Exception:
+                        # The original episode is canonical; vectors are rebuildable.
+                        pass
+                encoded, digest, size_bytes = encode_database_state(connection)
+        except DatabaseStateError as exc:
+            status = 413 if exc.code == "database_state_too_large" else 422
+            raise HTTPException(status_code=status, detail={"code": exc.code}) from exc
+        except (IngestConflict, ValueError) as exc:
+            code = "ingest_conflict" if isinstance(exc, IngestConflict) else "invalid_ingest_request"
+            status = 409 if isinstance(exc, IngestConflict) else 422
+            raise HTTPException(status_code=status, detail={"code": code}) from exc
+        return {
+            "operation": "ingest",
+            "episode_id": result.episode_id,
+            "created": result.created,
+            "segment_count": result.segment_count,
+            "database_state": encoded,
+            "database_state_sha256": digest,
+            "database_state_bytes": size_bytes,
+        }
+
+    @app.post("/v1/state/retrieve")
+    def state_retrieve_endpoint(
+        request: StateRetrieveRequest,
+        _api_access: ApiAccess,
+    ) -> dict[str, Any]:
+        try:
+            with portable_connection(request.database_state) as connection:
+                if not database_has_memories(connection, active.namespace):
+                    raise HTTPException(status_code=409, detail={"code": "database_empty"})
+                query_embeddings = None
+                if embedding_provider is not None:
+                    try:
+                        query_chunks = semantic_query_chunks(request.text)
+                        query_embeddings = embedding_provider.embed(query_chunks)
+                        if len(query_embeddings) != len(query_chunks):
+                            raise ValueError("embedding provider returned the wrong number of query vectors")
+                    except Exception:
+                        # Semantic retrieval is optional; lexical/graph retrieval remains available.
+                        query_embeddings = None
+                result = retrieve_text(
+                    connection,
+                    active,
+                    request.text,
+                    limit=request.limit,
+                    max_hops=request.max_hops,
+                    occurred_after=request.occurred_after,
+                    occurred_before=request.occurred_before,
+                    query_embeddings=query_embeddings,
+                    embedding_model_id=(
+                        embedding_provider.model_id
+                        if query_embeddings is not None and embedding_provider is not None
+                        else None
+                    ),
+                )
+        except DatabaseStateError as exc:
+            status = 413 if exc.code == "database_state_too_large" else 422
+            raise HTTPException(status_code=status, detail={"code": exc.code}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_retrieval_request"}) from exc
+        return {"operation": "retrieve", "retrieval": asdict(result)}
+
+    @app.post("/v1/state/bc")
+    def state_bc_endpoint(
+        request: StateBCRequest,
+        _api_access: ApiAccess,
+    ) -> dict[str, Any]:
+        try:
+            with portable_connection(request.database_state) as connection:
+                if request.database_state is None:
+                    # With text only, create a new state and ingest; there is no
+                    # earlier memory corpus to retrieve from.
+                    ingested = ingest_text(
+                        connection,
+                        active,
+                        request.text,
+                        caller_id=_api_access,
+                        idempotency_key=request.idempotency_key,
+                    )
+                    extraction_run_id = None
+                    extraction_stats = None
+                    extraction_status = "not_requested"
+                    if request.extraction is not None:
+                        extraction_result = store_extraction(
+                            connection, active, ingested.episode_id, request.extraction
+                        )
+                        extraction_run_id = extraction_result.extraction_run_id
+                        extraction_stats = dict(extraction_result.stats)
+                        extraction_status = "provided_payload_validated"
+                    if embedding_provider is not None:
+                        try:
+                            index_episode_embeddings(
+                                connection, active, ingested.episode_id, embedding_provider, created_at=utc_timestamp()
+                            )
+                            if extraction_status == "provided_payload_validated":
+                                index_episode_claim_embeddings(
+                                    connection, active, ingested.episode_id, embedding_provider, created_at=utc_timestamp()
+                                )
+                        except Exception:
+                            # Embeddings are derived and can be rebuilt later.
+                            pass
+                    encoded, digest, size_bytes = encode_database_state(connection)
+                    return {
+                        "operation": "bc",
+                        "mode": "ingest_only",
+                        "episode_id": ingested.episode_id,
+                        "stored": True,
+                        "extraction_status": extraction_status,
+                        "extraction_run_id": extraction_run_id,
+                        "extraction_stats": extraction_stats,
+                        "related": [],
+                        "related_text": "",
+                        "retrieval": None,
+                        "database_state": encoded,
+                        "database_state_sha256": digest,
+                        "database_state_bytes": size_bytes,
+                    }
+
+                # A supplied state means BC is write-then-read: ingest first,
+                # then retrieve using the updated database, including this item.
+                result = bc_text(
+                    connection,
+                    active,
+                    request.text,
+                    embedder=embedding_provider,
+                    extraction=request.extraction,
+                    store_input=True,
+                    limit=request.limit,
+                    max_hops=request.max_hops,
+                    idempotency_key=request.idempotency_key,
+                )
+                encoded, digest, size_bytes = encode_database_state(connection)
+                related_text = _related_context_text(result.related)
+                return {
+                    **result.to_dict(),
+                    "mode": "ingest_and_retrieve",
+                    "related_text": related_text,
+                    "database_state": encoded,
+                    "database_state_sha256": digest,
+                    "database_state_bytes": size_bytes,
+                }
+        except HTTPException:
+            raise
+        except DatabaseStateError as exc:
+            status = 413 if exc.code == "database_state_too_large" else 422
+            raise HTTPException(status_code=status, detail={"code": exc.code}) from exc
+        except (IngestConflict, ValueError) as exc:
+            code = "ingest_conflict" if isinstance(exc, IngestConflict) else "invalid_bc_request"
+            status = 409 if isinstance(exc, IngestConflict) else 422
+            raise HTTPException(status_code=status, detail={"code": code}) from exc
 
     @app.post("/v1/redactions")
     def create_redaction_plan(
