@@ -43,6 +43,39 @@ builds the prompt manifest from the current canonical seed file and runs this
 exact candidate file through the importer; it verifies that all 50 records
 remain proposals and that no training labels become eligible.
 
+### Second generated teacher batch and pagination
+
+The next five training examples are recorded in
+`training/teacher_runs/batch-002/gpt6-candidates.jsonl`. This batch covers
+temporal changes, employment, reported speech, negative experience and a
+relation shared by two subjects. Its README contains exact regeneration and
+import commands.
+
+The prompt builder now accepts `--offset`, which skips pending proposals in
+the requested split (not physical JSONL rows). Offsets are bounded to 0–10,000,
+and the existing dataset digest and task/source binding still apply. For
+example, after batch 001's first five pending train tasks, generate batch 002:
+
+~~~bash
+memora teacher-data-prompt \\
+  --input training/seed/proposed.jsonl \\
+  --output artifacts/teacher/batch-002-manifest.json \\
+  --split train \\
+  --offset 5 \\
+  --limit 5
+
+memora teacher-data-import \\
+  --input training/seed/proposed.jsonl \\
+  --manifest artifacts/teacher/batch-002-manifest.json \\
+  --candidates training/teacher_runs/batch-002/gpt6-candidates.jsonl \\
+  --output artifacts/teacher/batch-002-proposals.jsonl
+~~~
+
+Both generated batches remain candidate annotations. Neither changes the
+canonical dataset or provides accepted training labels. Importing preserves
+`proposed` status and `review=null`; the signed independent review process
+remains mandatory.
+
 Create a bounded prompt pack for the training partition:
 
 ~~~bash
