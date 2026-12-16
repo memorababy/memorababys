@@ -496,7 +496,7 @@ def create_app(
                     idempotency_key=request.idempotency_key,
                 )
 
-            if defer_provider:
+            if defer_provider and extraction_provider is not None:
                 if result.episode_id is None:
                     raise HTTPException(
                         status_code=422,
@@ -635,6 +635,10 @@ def create_app(
         )
 
     return app
+
+
+def _default_extraction_provider() -> ExtractionProvider | None:
+    return deepseek_provider_from_env()
 
 
 def _default_embedding_provider() -> EmbeddingProvider | None:
