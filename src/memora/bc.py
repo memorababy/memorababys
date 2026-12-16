@@ -45,20 +45,20 @@ class BCResult:
 
 def _related_items(result: RetrievalResult, limit: int) -> tuple[dict[str, Any], ...]:
     candidates: list[dict[str, Any]] = []
-    for item in result.claims:
+    for claim in result.claims:
         candidates.append({
             "memory_type": "claim",
-            "memory_id": item.claim_id,
-            "retrieval_score": item.retrieval_score,
-            "rank_sources": list(item.rank_sources),
-            "graph_hops": item.graph_hops,
+            "memory_id": claim.claim_id,
+            "retrieval_score": claim.retrieval_score,
+            "rank_sources": list(claim.rank_sources),
+            "graph_hops": claim.graph_hops,
             "content": {
-                "subject": item.subject_name,
-                "predicate": item.predicate_label,
-                "object": item.object_entity_name if item.object_entity_id is not None else item.object_value,
-                "polarity": item.polarity,
-                "valid_from": item.valid_from,
-                "valid_to": item.valid_to,
+                "subject": claim.subject_name,
+                "predicate": claim.predicate_label,
+                "object": claim.object_entity_name if claim.object_entity_id is not None else claim.object_value,
+                "polarity": claim.polarity,
+                "valid_from": claim.valid_from,
+                "valid_to": claim.valid_to,
             },
             "evidence": [
                 {
@@ -70,40 +70,45 @@ def _related_items(result: RetrievalResult, limit: int) -> tuple[dict[str, Any],
                     "extraction_confidence": evidence.extraction_confidence,
                     "occurred_at": evidence.occurred_at,
                 }
-                for evidence in item.evidence
+                for evidence in claim.evidence
             ],
         })
-    for item in result.episodes:
+    for episode in result.episodes:
         candidates.append({
             "memory_type": "episode",
-            "memory_id": item.episode_id,
-            "retrieval_score": item.retrieval_score,
-            "rank_sources": list(item.rank_sources),
-            "graph_hops": item.graph_hops,
-            "occurred_at": item.occurred_at,
-            "content": item.text_excerpt,
-            "excerpt_kind": item.excerpt_kind,
+            "memory_id": episode.episode_id,
+            "retrieval_score": episode.retrieval_score,
+            "rank_sources": list(episode.rank_sources),
+            "graph_hops": episode.graph_hops,
+            "occurred_at": episode.occurred_at,
+            "content": episode.text_excerpt,
+            "excerpt_kind": episode.excerpt_kind,
         })
-    for item in result.entities:
+    for entity in result.entities:
         candidates.append({
             "memory_type": "entity",
-            "memory_id": item.entity_id,
-            "retrieval_score": item.retrieval_score,
-            "rank_sources": list(item.rank_sources),
-            "graph_hops": item.graph_hops,
-            "content": {"name": item.name, "entity_type": item.entity_type},
+            "memory_id": entity.entity_id,
+            "retrieval_score": entity.retrieval_score,
+            "rank_sources": list(entity.rank_sources),
+            "graph_hops": entity.graph_hops,
+            "content": {"name": entity.name, "entity_type": entity.entity_type},
         })
 
-    maximum = max((float(item["retrieval_score"]) for item in candidates), default=0.0)
-    for item in candidates:
-        score = float(item["retrieval_score"])
-        item["relevance"] = round(score / maximum, 6) if maximum > 0 else 0.0
-        item["relevance_scale"] = "relative_to_top_returned_item"
-    candidates.sort(key=lambda item: (-float(item["relevance"]), str(item["memory_type"]), str(item["memory_id"])))
-    for rank, item in enumerate(candidates[:limit], start=1):
-        item["rank"] = rank
+    maximum = max((float(candidate["retrieval_score"]) for candidate in candidates), default=0.0)
+    for candidate in candidates:
+        score = float(candidate["retrieval_score"])
+        candidate["relevance"] = round(score / maximum, 6) if maximum > 0 else 0.0
+        candidate["relevance_scale"] = "relative_to_top_returned_item"
+    candidates.sort(
+        key=lambda candidate: (
+            -float(candidate["relevance"]),
+            str(candidate["memory_type"]),
+            str(candidate["memory_id"]),
+        )
+    )
+    for rank, candidate in enumerate(candidates[:limit], start=1):
+        candidate["rank"] = rank
     return tuple(candidates[:limit])
-
 
 def bc_text(
     connection: Any,
