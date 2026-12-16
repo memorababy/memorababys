@@ -630,7 +630,7 @@ def main() -> int:
             _publish_student_outputs({
                 args.model_output: claim_student_model_to_json(result.model),
                 args.validation_predictions: result.validation_predictions_jsonl,
-                args.validation_report: json.dumps(result.validation_report, ensure_ascii=False, indent=2) + "\\n",
+                args.validation_report: json.dumps(result.validation_report, ensure_ascii=False, indent=2) + "\n",
             })
             print(json.dumps({
                 "status": "ok",
@@ -655,7 +655,7 @@ def main() -> int:
             )
             _publish_student_outputs({
                 args.predictions: predictions,
-                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\\n",
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\n",
             })
             print(json.dumps({
                 "status": "ok", "split": args.split, "examples": report["examples"],
