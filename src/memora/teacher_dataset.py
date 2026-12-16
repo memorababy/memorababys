@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -54,6 +56,22 @@ class HumanReview(DatasetInput):
     reviewed_at: AwareDatetime
     note: str | None = Field(default=None, max_length=2_000)
     signature: str = Field(pattern=_HEX_SHA256)
+    method: Literal["hmac-sha256", "github-comment"] = "hmac-sha256"
+    github_repository: str | None = Field(default=None, max_length=256)
+    github_pull_request: int | None = Field(default=None, ge=1)
+    github_comment_id: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_review_method(self) -> HumanReview:
+        github_fields = (self.github_repository, self.github_pull_request, self.github_comment_id)
+        if self.method == "hmac-sha256" and any(value is not None for value in github_fields):
+            raise ValueError("hmac_review_must_not_include_github_attestation_fields")
+        if self.method == "github-comment":
+            if self.github_repository != "memorababy/memorababys" or self.github_pull_request != 61:
+                raise ValueError("github_review_repository_or_pull_request_not_trusted")
+            if self.github_comment_id is None:
+                raise ValueError("github_review_comment_id_required")
+        return self
 
 
 class TeacherDatasetRecord(DatasetInput):
@@ -207,6 +225,41 @@ def _review_message(record: TeacherDatasetRecord) -> bytes:
     ).encode("utf-8")
 
 
+def sign_teacher_dataset_record_github_comment(
+    record_data: Mapping[str, Any],
+    *,
+    reviewer_id: str,
+    github_comment_id: int,
+    reviewed_at: datetime,
+    note: str,
+) -> dict[str, Any]:
+    """Bind an accepted decision to an owner-authored GitHub approval comment.
+
+    The returned digest is not a standalone signature: validation also checks
+    the public GitHub comment's author and exact record-digest attestation.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reviewer_id):
+        raise ValueError("invalid_reviewer_id")
+    draft = dict(record_data)
+    draft["annotation_status"] = "accepted"
+    draft["review"] = {
+        "reviewer_id": reviewer_id,
+        "reviewed_at": reviewed_at.isoformat(),
+        "note": note,
+        "signature": "0" * 64,
+        "method": "github-comment",
+        "github_repository": "memorababy/memorababys",
+        "github_pull_request": 61,
+        "github_comment_id": github_comment_id,
+    }
+    record = TeacherDatasetRecord.model_validate(draft)
+    signature = hashlib.sha256(_review_message(record)).hexdigest()
+    signed = record.model_dump(mode="json")
+    assert signed["review"] is not None
+    signed["review"]["signature"] = signature
+    return signed
+
+
 def sign_teacher_dataset_record(
     record_data: Mapping[str, Any],
     *,
@@ -242,9 +295,98 @@ def sign_teacher_dataset_record(
     return signed
 
 
-def _verify_review_signature(record: TeacherDatasetRecord, tokens: Mapping[str, str]) -> bool:
+def _fetch_github_approval_comment(comment_id: int) -> dict[str, Any] | None:
+    """Fetch a public GitHub PR comment used as an owner approval attestation."""
+    url = f"https://api.github.com/repos/memorabababy/memorababys/issues/comments/{comment_id}"
+    request = Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "MEMORA-teacher-dataset-review",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    try:
+        with urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, URLError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _github_approval_block(comment_body: str) -> dict[str, Any] | None:
+    marker = "<!-- MEMORA-DATASET-APPROVAL-V1\\n"
+    end_marker = "\\n-->"
+    start = comment_body.find(marker)
+    if start < 0:
+        return None
+    start += len(marker)
+    end = comment_body.find(end_marker, start)
+    if end < 0:
+        return None
+    try:
+        payload = json.loads(comment_body[start:end])
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _verify_github_comment_review(
+    record: TeacherDatasetRecord,
+    comment: Mapping[str, Any] | None,
+) -> bool:
+    review = record.review
+    if review is None or comment is None or review.github_comment_id is None:
+        return False
+    expected_digest = hashlib.sha256(_review_message(record)).hexdigest()
+    if not hmac.compare_digest(expected_digest, review.signature):
+        return False
+    if comment.get("id") != review.github_comment_id:
+        return False
+    user = comment.get("user")
+    if not isinstance(user, Mapping) or user.get("login") != review.reviewer_id:
+        return False
+    expected_url = (
+        f"https://github.com/{review.github_repository}/pull/{review.github_pull_request}"
+        f"#issuecomment-{review.github_comment_id}"
+    )
+    if comment.get("html_url") != expected_url:
+        return False
+    try:
+        comment_time = datetime.fromisoformat(str(comment.get("created_at", "")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if comment_time != review.reviewed_at:
+        return False
+    body = comment.get("body")
+    if not isinstance(body, str):
+        return False
+    approval = _github_approval_block(body)
+    if approval is None:
+        return False
+    digests = approval.get("record_digests")
+    return (
+        approval.get("repository") == review.github_repository
+        and approval.get("pull_request") == review.github_pull_request
+        and approval.get("decision") == "accept"
+        and approval.get("reviewer_id") == review.reviewer_id
+        and isinstance(digests, dict)
+        and digests.get(record.example_id) == review.signature
+    )
+
+
+def _verify_review_signature(
+    record: TeacherDatasetRecord,
+    tokens: Mapping[str, str],
+    github_approval_comments: Mapping[int, Mapping[str, Any]] | None = None,
+) -> bool:
     if record.review is None:
         return False
+    if record.review.method == "github-comment":
+        comment_id = record.review.github_comment_id
+        if comment_id is None:
+            return False
+        comment = None if github_approval_comments is None else github_approval_comments.get(comment_id)
+        if comment is None:
+            comment = _fetch_github_approval_comment(comment_id)
+        return _verify_github_comment_review(record, comment)
     token = tokens.get(record.review.reviewer_id)
     if token is None:
         return False
@@ -257,6 +399,7 @@ def export_accepted_teacher_data_jsonl(
     *,
     split: Literal["train", "validation", "test"],
     reviewer_tokens: Mapping[str, str] | None = None,
+    github_approval_comments: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> str:
     """Export only signed accepted records for one explicit dataset split.
 
@@ -266,7 +409,7 @@ def export_accepted_teacher_data_jsonl(
     if split not in {"train", "validation", "test"}:
         raise ValueError("invalid_dataset_split")
     tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
-    validate_teacher_dataset_jsonl(content, tokens)
+    validate_teacher_dataset_jsonl(content, tokens, github_approval_comments)
 
     exported: list[str] = []
     for line in split_jsonl_lines(content):
@@ -302,6 +445,7 @@ def export_accepted_teacher_data_jsonl(
 def validate_teacher_dataset_jsonl(
     content: str,
     reviewer_tokens: Mapping[str, str] | None = None,
+    github_approval_comments: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> TeacherDatasetReport:
     """Validate structure, provenance, signed reviews and leakage-safe splits.
 
@@ -345,7 +489,7 @@ def validate_teacher_dataset_jsonl(
         except (TypeError, ValueError) as exc:
             raise ValueError(f"line_{line_number}_invalid_record") from exc
 
-        if record.review is not None and not _verify_review_signature(record, tokens):
+        if record.review is not None and not _verify_review_signature(record, tokens, github_approval_comments):
             raise ValueError(f"line_{line_number}_invalid_review_signature")
         if record.example_id in seen_example_ids:
             raise ValueError(f"line_{line_number}_duplicate_example_id")
