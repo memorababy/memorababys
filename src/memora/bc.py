@@ -123,6 +123,7 @@ def bc_text(
     limit: int = 10,
     max_hops: int = 2,
     idempotency_key: str | None = None,
+    caller_id: str = "api_client",
     occurred_at: datetime | None = None,
     clock: Any = None,
 ) -> BCResult:
@@ -152,6 +153,7 @@ def bc_text(
             text,
             occurred_at=occurred_at,
             idempotency_key=idempotency_key,
+            caller_id=caller_id,
             clock=clock,
         )
         if embedder is not None:
