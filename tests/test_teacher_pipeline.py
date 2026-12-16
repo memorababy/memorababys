@@ -237,3 +237,31 @@ def test_teacher_import_cannot_replace_human_accepted_annotation():
             _candidate(record),
             reviewer_tokens={"reviewer-one": token},
         )
+
+
+
+def test_teacher_import_rejects_unregistered_predicates_and_object_kind_mismatches():
+    record = _record()
+    dataset = _dataset(record)
+    manifest = build_teacher_prompt_manifest(dataset, split="train")
+
+    candidate = json.loads(_candidate(record))
+    candidate["claims"][0]["predicate_id"] = "made_up_relation"
+    with pytest.raises(ValueError, match="invalid_extraction"):
+        import_teacher_proposals_jsonl(dataset, manifest, json.dumps(candidate) + chr(10))
+
+    candidate = json.loads(_candidate(record))
+    candidate["claims"][0]["predicate_id"] = "works_for"
+    with pytest.raises(ValueError, match="invalid_extraction"):
+        import_teacher_proposals_jsonl(dataset, manifest, json.dumps(candidate) + chr(10))
+
+
+def test_teacher_import_rejects_database_entity_identity_assignments():
+    record = _record()
+    dataset = _dataset(record)
+    manifest = build_teacher_prompt_manifest(dataset, split="train")
+    candidate = json.loads(_candidate(record))
+    candidate["entities"][0]["existing_entity_id"] = "existing-db-entity"
+
+    with pytest.raises(ValueError, match="invalid_extraction"):
+        import_teacher_proposals_jsonl(dataset, manifest, json.dumps(candidate) + chr(10))
