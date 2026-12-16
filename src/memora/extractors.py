@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any, NoReturn, Protocol
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from memora.claims import ExtractionPayload, ExtractionResult, store_extraction
 from memora.config import Settings
@@ -52,6 +52,21 @@ class ExtractionProvider(Protocol):
 
     def extract(self, text: str) -> ProviderOutput:
         """Return structured entity/claim proposals for one source episode."""
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Reject redirects so a bearer token is never forwarded to another origin."""
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
 
 
 class DeepSeekChatCompletionsProvider:
@@ -133,7 +148,8 @@ class DeepSeekChatCompletionsProvider:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=self._timeout_seconds) as response:
+            opener = build_opener(_NoRedirectHandler)
+            with opener.open(request, timeout=self._timeout_seconds) as response:
                 response_body = response.read(_MAX_PROVIDER_OUTPUT_BYTES + 1)
         except Exception:
             # HTTP errors can echo headers, request bodies or secrets; never expose them.
