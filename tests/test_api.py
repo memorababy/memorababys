@@ -528,7 +528,6 @@ def test_api_bc_retrieves_semantic_fragment_and_stores_messy_paragraph(tmp_path)
         assert payload["elapsed_ms"] >= 0
 
 
-
 def test_bc_provider_inference_runs_without_an_open_database_connection(tmp_path, monkeypatch):
     from memora.api import app as app_module
     from memora.extractors import ProviderOutput
@@ -603,7 +602,6 @@ def test_default_extraction_provider_reads_environment_keys(monkeypatch):
 
     assert isinstance(provider, ProviderPool)
     assert provider.provider_ids == ("instance-a", "instance-b")
-
 
 
 def test_state_api_ingest_returns_portable_sqlite_state_and_retrieve_requires_it(tmp_path):
