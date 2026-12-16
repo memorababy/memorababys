@@ -92,6 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     prompt.add_argument("--output", type=Path, required=True)
     prompt.add_argument("--split", choices=("train", "validation", "test"), required=True)
     prompt.add_argument("--limit", type=int, default=10)
+    prompt.add_argument("--offset", type=int, default=0, help="number of pending proposals to skip in this split")
 
     teacher_import = subparsers.add_parser(
         "teacher-data-import",
@@ -244,6 +245,7 @@ def main() -> int:
                 args.input.read_text(encoding="utf-8"),
                 split=args.split,
                 limit=args.limit,
+                offset=args.offset,
                 reviewer_tokens=reviewer_tokens_from_env(),
             )
             args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -264,6 +266,7 @@ def main() -> int:
             print(json.dumps({
                 "status": "ok",
                 "split": args.split,
+                "offset": args.offset,
                 "tasks": len(manifest["tasks"]),
                 "output": str(args.output),
                 "bytes": len(prompt_content.encode("utf-8")),
