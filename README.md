@@ -97,6 +97,17 @@ Retrieval combines SQLite FTS5, optional MiniLM semantic vectors and bounded exp
 
 Provider adapters implement the provider-neutral `ExtractionProvider` protocol. MEMORA includes an optional standard-library DeepSeek Chat Completions adapter. Configure `MEMORA_DEEPSEEK_API_KEYS` as a JSON object mapping opaque provider IDs to API keys; the default model is `deepseek-flash`, and `MEMORA_DEEPSEEK_MODEL`, `MEMORA_DEEPSEEK_BASE_URL`, `MEMORA_DEEPSEEK_TIMEOUT_SECONDS`, `MEMORA_DEEPSEEK_MAX_TOKENS` and `MEMORA_DEEPSEEK_COOLDOWN_SECONDS` can override its defaults. The default API app leaves extraction disabled when no key map is configured. Store these values in the process environment or a secret manager, never in Git or SQLite. `ProviderPool` rotates across up to 32 uniquely identified instances and enforces a per-instance cooldown (60 seconds by default). The HTTP extraction and BC routes open short-lived database connections before and after inference, so provider network latency and cooldown waits do not occupy database concurrency slots. DeepSeek JSON mode is followed by MEMORA's own strict schema/evidence validation; valid JSON alone does not establish factual correctness.
 
+Example for a process with two independent provider instances:
+
+```bash
+export MEMORA_DEEPSEEK_API_KEYS='{"instance-a":"replace-with-secret-a","instance-b":"replace-with-secret-b"}'
+export MEMORA_DEEPSEEK_MODEL=deepseek-flash
+export MEMORA_DEEPSEEK_TIMEOUT_SECONDS=60
+export MEMORA_DEEPSEEK_COOLDOWN_SECONDS=60
+```
+
+The app reads this configuration at import/startup time. Each configured instance is rotated independently; the API keys are not persisted to MEMORA or logged.
+
 A redaction is reported as logically completed immediately after its database transaction commits. It is marked physically scrubbed only after a successful `PRAGMA wal_checkpoint(TRUNCATE)`. If an active reader prevents truncation, the result includes `scrub_pending: true`; close long-running readers and retry:
 
 ```bash
