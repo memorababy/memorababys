@@ -17,8 +17,8 @@ from typing import Any
 
 from memora.claims import ClaimInput, EvidenceInput, ExtractionPayload
 from memora.extractors import ProviderOutput
-from memora.student import EntityStudentModel, load_teacher_supervision_jsonl, predict_entity_mentions
-from memora.teacher_dataset import TeacherExample, validate_extraction_payload
+from memora.student import EntityStudentModel, TeacherExample, load_teacher_supervision_jsonl, predict_entity_mentions
+from memora.teacher_dataset import validate_extraction_payload
 
 _ALGORITHM = "source-anchored-structured-relation-templates-v1"
 _MODEL_MAX_BYTES = 10 * 1024 * 1024
