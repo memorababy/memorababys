@@ -2,9 +2,10 @@
 import json
 import os
 import sqlite3
+import time
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from threading import BoundedSemaphore
 from typing import Annotated, Any, Literal
 
@@ -19,6 +20,7 @@ from memora.config import Settings
 from memora.extractors import (
     ExtractionProvider,
     ExtractionProviderError,
+    deepseek_provider_from_env,
     run_provider_extraction_with_connections,
 )
 from memora.ingest import IngestConflict, fetch_episode, ingest_text
@@ -463,26 +465,91 @@ def create_app(
     def bc_endpoint(
         request: BCRequest,
         _api_access: ApiAccess,
-        connection: ConnectionDependency,
     ) -> dict[str, Any]:
-        try:
-            result = bc_text(
-                connection,
-                active,
-                request.text,
-                embedder=embedding_provider,
-                extraction_provider=extraction_provider,
-                extraction=request.extraction,
-                run_extraction=request.run_extraction,
-                store_input=request.store_input,
-                limit=request.limit,
-                max_hops=request.max_hops,
-                idempotency_key=request.idempotency_key,
+        if not request.store_input and (request.extraction is not None or request.run_extraction):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "bc_extraction_requires_stored_input"},
             )
+        started = time.perf_counter()
+        defer_provider = (
+            request.store_input
+            and request.run_extraction
+            and request.extraction is None
+            and extraction_provider is not None
+        )
+        try:
+            # Release the ingestion/retrieval connection before any provider cooldown or
+            # remote inference. The provider helper opens short-lived read/write handles.
+            with managed_connection() as connection:
+                result = bc_text(
+                    connection,
+                    active,
+                    request.text,
+                    embedder=embedding_provider,
+                    extraction_provider=None if defer_provider else extraction_provider,
+                    extraction=request.extraction,
+                    run_extraction=False if defer_provider else request.run_extraction,
+                    store_input=request.store_input,
+                    limit=request.limit,
+                    max_hops=request.max_hops,
+                    idempotency_key=request.idempotency_key,
+                )
+
+            if defer_provider:
+                if result.episode_id is None:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={"code": "bc_extraction_requires_stored_input"},
+                    )
+                if not provider_in_flight.acquire(blocking=False):
+                    raise HTTPException(
+                        status_code=503,
+                        detail={"code": "provider_capacity_exceeded"},
+                    )
+                try:
+                    provider_result = run_provider_extraction_with_connections(
+                        managed_connection,
+                        active,
+                        result.episode_id,
+                        extraction_provider,
+                    )
+                finally:
+                    provider_in_flight.release()
+
+                index_status = result.semantic_index_status
+                if embedding_provider is not None and result.semantic_enabled:
+                    try:
+                        with managed_connection() as index_connection:
+                            index_episode_claim_embeddings(
+                                index_connection,
+                                active,
+                                result.episode_id,
+                                embedding_provider,
+                                created_at=utc_timestamp(),
+                            )
+                    except Exception:
+                        index_status = (
+                            "partial_rebuildable"
+                            if index_status.startswith("indexed")
+                            else "failed_rebuildable"
+                        )
+                result = replace(
+                    result,
+                    extraction_status="provider_extraction_completed",
+                    extraction_run_id=provider_result.extraction.extraction_run_id,
+                    extraction_stats=dict(provider_result.extraction.stats),
+                    semantic_index_status=index_status,
+                    elapsed_ms=(time.perf_counter() - started) * 1000.0,
+                )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail={"code": "invalid_bc_request"}) from exc
         except ExtractionProviderError as exc:
-            raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
+            if exc.code == "episode_not_found":
+                raise HTTPException(status_code=404, detail={"code": exc.code}) from exc
+            if exc.code == "provider_call_failed":
+                raise HTTPException(status_code=502, detail={"code": exc.code}) from exc
+            raise HTTPException(status_code=422, detail={"code": exc.code}) from exc
         return result.to_dict()
 
     @app.post("/v1/redactions")
@@ -577,4 +644,11 @@ def _default_embedding_provider() -> EmbeddingProvider | None:
     return MiniLMOnnxEmbedder(intra_op_threads=2)
 
 
-app = create_app(embedding_provider=_default_embedding_provider())
+def _default_extraction_provider() -> ExtractionProvider | None:
+    return deepseek_provider_from_env()
+
+
+app = create_app(
+    extraction_provider=_default_extraction_provider(),
+    embedding_provider=_default_embedding_provider(),
+)
