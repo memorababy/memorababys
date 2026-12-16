@@ -57,7 +57,7 @@ The foundation milestones below are implemented in `main` and covered by the Pyt
 - Storage, migrations, startup checks, text ingestion, idempotency and provenance.
 - Structured claim/evidence validation, exact offsets, attribution, temporal precision and interval ordering.
 - Hybrid lexical retrieval, optional semantic retrieval, typed association expansion, evidence return and occurrence-time filters.
-- Combined `BC` operation retrieves related memories before it persists the new paragraph, with optional extraction and bounded semantic indexing.
+- Combined `BC` operation persists the new paragraph first, then retrieves related memories from the updated state, with optional extraction and bounded semantic indexing.
 - Two-person redaction planning/approval, SQLite secure deletion, WAL truncation finalization, and hash-chained ledger replay for backups.
 - Verified no-clobber backups/restores, retention pruning, strict API authentication, request-size/concurrency limits, and provider-neutral extraction adapters.
 - Signed teacher review, accepted-only train/validation/test export, leakage checks and student-evaluation metrics.
@@ -97,10 +97,10 @@ The `sources` table can contain sensitive names, external references and metadat
 
 The caller-owned state API is exposed separately from the server-managed database routes:
 
-- \`retrieve(text, database_state)\` requires a supplied, valid SQLite state containing at least one episode in the selected namespace. Missing state or an empty memory database is an error; MEMORA does not invent a search corpus.
-- \`ingest(text, database_state?)\` restores the supplied state when present. When omitted, MEMORA creates a fresh database. It stores the text and returns the updated state.
-- \`wrapped(text, database_state?)\` with text only creates a database, ingests and returns the database state. When state is supplied, it ingests first, then retrieves from the updated database and returns the updated state plus related context.
+- `retrieve(text, database_state)` requires a supplied, valid SQLite state containing at least one episode in the selected namespace. Missing state or an empty memory database is an error; MEMORA does not invent a search corpus.
+- `ingest(text, database_state?)` restores the supplied state when present. When omitted, MEMORA creates a fresh database. It stores the text and returns the updated state.
+- `wrapped(text, database_state?)` with text only creates a database, ingests and returns the database state. When state is supplied, it ingests first, then retrieves from the updated database and returns the updated state plus related context.
 
-The transfer representation is an opaque base64-encoded SQLite database image, not raw SQL. MEMORA validates SQLite integrity, migration checksums and application invariants before operating on a supplied image. The portable image is size-bounded and contains the full database contents, so it must be handled as sensitive memory data. The separate \`/v1/*\` endpoints continue to use the service's configured persistent database.
+The transfer representation is an opaque base64-encoded SQLite database image, not raw SQL. MEMORA validates SQLite integrity, migration checksums and application invariants before operating on a supplied image. The portable image is size-bounded and contains the full database contents, so it must be handled as sensitive memory data. The separate `/v1/*` endpoints continue to use the service's configured persistent database.
 
 Only synthetic invented data may be used until the real-data gate is signed off.
