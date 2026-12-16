@@ -22,3 +22,6 @@ The project can use ChatGPT as a development-time teacher through this interface
 ## Consequences
 
 The teacher step becomes reproducible and auditable without coupling MEMORA to a model vendor. The remaining training gate is human review of sufficient, representative examples, followed by selecting and implementing a student architecture and a leakage-safe training/evaluation run.
+## Batch pagination
+
+The prompt builder accepts a bounded `offset` over pending proposals in the selected split. The offset is applied to eligible pending records in dataset order, not physical JSONL line numbers. The manifest still binds the exact complete dataset digest and each selected task's source hash and identity, so pagination does not weaken stale-input or cross-task checks.
