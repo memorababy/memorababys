@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from memora.teacher_dataset import validate_teacher_dataset_jsonl
+from memora.teacher_dataset import export_teacher_supervision_jsonl, validate_teacher_dataset_jsonl
 from memora.teacher_pipeline import build_teacher_prompt_manifest, import_teacher_proposals_jsonl
 
 
@@ -454,4 +454,14 @@ def test_all_teacher_batches_combine_sequentially_without_reprompting():
         and record["review"] is None
         for record in final_rows
     )
+
+    for split, expected_count in (("train", 30), ("validation", 10), ("test", 10)):
+        exported = export_teacher_supervision_jsonl(
+            current_dataset,
+            split=split,  # type: ignore[arg-type]
+        )
+        exported_rows = [json.loads(line) for line in exported.splitlines() if line.strip()]
+        assert len(exported_rows) == expected_count
+        assert all(row["supervision_source"] == "teacher_generated" for row in exported_rows)
+        assert all(row["teacher_version"] == "gpt-6-prompt-v1" for row in exported_rows)
 
