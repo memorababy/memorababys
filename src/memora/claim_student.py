@@ -668,12 +668,12 @@ def predict_relation_claims(
                     claims.append(claim)
 
     # Re-validate references, schema, offsets and exact quotes at the model boundary.
-    payload = ExtractionPayload(
-        extractor_name="memora.student.relation",
-        extractor_version="relation-template-v1",
-        entities=[dict(item) for item in entities],
-        claims=claims,
-    )
+    payload = ExtractionPayload.model_validate({
+        "extractor_name": "memora.student.relation",
+        "extractor_version": "relation-template-v1",
+        "entities": [dict(item) for item in entities],
+        "claims": claims,
+    })
     validate_extraction_payload(text, payload)
     return claims, abstentions
 
