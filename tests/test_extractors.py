@@ -274,12 +274,19 @@ def test_deepseek_adapter_uses_json_mode_and_returns_model_output(monkeypatch):
             observed["read_limit"] = limit
             return json.dumps(response_payload).encode("utf-8")
 
-    def fake_urlopen(request, timeout):
-        observed["request"] = request
-        observed["timeout"] = timeout
-        return FakeResponse()
+    class FakeOpener:
+        def __init__(self, handler):
+            observed["redirect_handler"] = handler
 
-    monkeypatch.setattr("memora.extractors.urlopen", fake_urlopen)
+        def open(self, request, timeout):
+            observed["request"] = request
+            observed["timeout"] = timeout
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        "memora.extractors.build_opener",
+        lambda handler: FakeOpener(handler),
+    )
     provider = DeepSeekChatCompletionsProvider(
         provider_id="account-a",
         api_key="sk-test-secret",
@@ -298,6 +305,9 @@ def test_deepseek_adapter_uses_json_mode_and_returns_model_output(monkeypatch):
     assert json.dumps(source_text, ensure_ascii=False) in body["messages"][1]["content"]
     assert observed["timeout"] == 60.0
     assert observed["read_limit"] == 4 * 1024 * 1024 + 1
+    assert observed["redirect_handler"].redirect_request(
+        request, None, 302, "Found", {}, "https://attacker.invalid/steal"
+    ) is None
     assert output.extractor_name == "deepseek"
     assert output.extractor_version == "deepseek-flash"
     assert output.structured_output == structured
@@ -307,7 +317,14 @@ def test_deepseek_adapter_sanitizes_network_errors(monkeypatch):
     def failing_urlopen(_request, timeout):
         raise RuntimeError("sk-private-secret and private source text")
 
-    monkeypatch.setattr("memora.extractors.urlopen", failing_urlopen)
+    class FailingOpener:
+        def open(self, _request, timeout):
+            raise RuntimeError("sk-private-secret and private source text")
+
+    monkeypatch.setattr(
+        "memora.extractors.build_opener",
+        lambda _handler: FailingOpener(),
+    )
     provider = DeepSeekChatCompletionsProvider(
         provider_id="account-a",
         api_key="sk-private-secret",
@@ -336,7 +353,14 @@ def test_deepseek_adapter_rejects_truncated_completion(monkeypatch):
                 }],
             }).encode("utf-8")
 
-    monkeypatch.setattr("memora.extractors.urlopen", lambda *_args, **_kwargs: FakeResponse())
+    class FakeOpener:
+        def open(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        "memora.extractors.build_opener",
+        lambda _handler: FakeOpener(),
+    )
     provider = DeepSeekChatCompletionsProvider(provider_id="account-a", api_key="sk-test")
     with pytest.raises(RuntimeError, match="incomplete"):
         provider.extract("A synthetic sentence.")
