@@ -267,7 +267,8 @@ def import_teacher_proposals_jsonl(
             extraction = ExtractionPayload.model_validate(extraction_data)
             if any(entity.existing_entity_id is not None or entity.identifier is not None for entity in extraction.entities):
                 raise ValueError("teacher_cannot_assign_database_entity_identity")
-            for claim in extraction.claims:
+            for raw_claim in extraction.claims:
+                claim = ClaimInput.model_validate(raw_claim)
                 if claim.predicate_id not in _REGISTERED_PREDICATES:
                     raise ValueError("teacher_predicate_not_registered")
                 if claim.predicate_id == "has_attribute" and claim.object_entity_ref is not None:
