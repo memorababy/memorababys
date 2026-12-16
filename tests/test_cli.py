@@ -702,3 +702,51 @@ def test_cli_teacher_prompt_offset_selects_next_pending_batch(tmp_path, monkeypa
     assert report["tasks"] == 1
     assert [task["example_id"] for task in manifest["tasks"]] == ["cli-prompt-1"]
 
+def test_cli_exports_gpt_teacher_candidates_with_source_label(tmp_path, monkeypatch, capsys):
+    def record(example_id: str, text: str, teacher_version: str) -> dict:
+        return {
+            "schema_version": 1,
+            "example_id": example_id,
+            "group_id": f"group-{example_id}",
+            "split": "train",
+            "synthetic": True,
+            "source_text": text,
+            "source_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "teacher_id": "gpt-6",
+            "teacher_version": teacher_version,
+            "annotation_status": "proposed",
+            "review": None,
+            "extraction": {
+                "extractor_name": "gpt-6.teacher",
+                "extractor_version": teacher_version,
+                "entities": [],
+                "claims": [],
+            },
+        }
+
+    source = tmp_path / "teacher-dataset.jsonl"
+    source.write_text(
+        json.dumps(record("teacher-1", "GPT-6 annotation.", "gpt-6-prompt-v1")) + chr(10)
+        + json.dumps(record("seed-1", "Original seed proposal.", "proposal-v3")) + chr(10),
+        encoding="utf-8",
+    )
+    output = tmp_path / "teacher-train.jsonl"
+    monkeypatch.setattr("sys.argv", [
+        "memora",
+        "teacher-data-export-candidates",
+        "--input", str(source),
+        "--output", str(output),
+        "--split", "train",
+    ])
+
+    assert main() == 0
+    report = json.loads(capsys.readouterr().out)
+    exported = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+
+    assert report["status"] == "ok"
+    assert report["records"] == 1
+    assert report["supervision_source"] == "teacher_generated"
+    assert exported[0]["example_id"] == "teacher-1"
+    assert exported[0]["teacher_version"] == "gpt-6-prompt-v1"
+    assert exported[0]["supervision_source"] == "teacher_generated"
+
