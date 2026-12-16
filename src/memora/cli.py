@@ -234,7 +234,7 @@ def main() -> int:
             return 2
 
     if args.command == "teacher-data-prompt":
-        temporary_path: Path | None = None
+        prompt_temporary_path: Path | None = None
         try:
             if args.input.resolve() == args.output.resolve():
                 raise ValueError("teacher_prompt_output_must_not_overwrite_input")
@@ -255,11 +255,11 @@ def main() -> int:
                 suffix=".tmp",
                 delete=False,
             ) as temporary_file:
-                temporary_path = Path(temporary_file.name)
+                prompt_temporary_path = Path(temporary_file.name)
                 temporary_file.write(prompt_content)
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
-            _publish_new_file(temporary_path, args.output, conflict_error="teacher_prompt_output_already_exists")
+            _publish_new_file(prompt_temporary_path, args.output, conflict_error="teacher_prompt_output_already_exists")
             manifest = json.loads(prompt_content)
             print(json.dumps({
                 "status": "ok",
@@ -270,8 +270,8 @@ def main() -> int:
             }, indent=2))
             return 0
         except (ValueError, OSError) as exc:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+            if prompt_temporary_path is not None:
+                prompt_temporary_path.unlink(missing_ok=True)
             print(
                 json.dumps({"status": "error", "code": "teacher_prompt_failed", "detail": str(exc)}),
                 file=sys.stderr,
@@ -279,7 +279,7 @@ def main() -> int:
             return 2
 
     if args.command == "teacher-data-import":
-        temporary_path: Path | None = None
+        import_temporary_path: Path | None = None
         try:
             if args.input.resolve() == args.output.resolve():
                 raise ValueError("teacher_import_output_must_not_overwrite_input")
@@ -300,16 +300,16 @@ def main() -> int:
                 suffix=".tmp",
                 delete=False,
             ) as temporary_file:
-                temporary_path = Path(temporary_file.name)
+                import_temporary_path = Path(temporary_file.name)
                 temporary_file.write(output_content)
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
-            _publish_new_file(temporary_path, args.output, conflict_error="teacher_import_output_already_exists")
+            _publish_new_file(import_temporary_path, args.output, conflict_error="teacher_import_output_already_exists")
             print(json.dumps({**summary, "output": str(args.output)}, indent=2))
             return 0
         except (ValueError, OSError) as exc:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+            if import_temporary_path is not None:
+                import_temporary_path.unlink(missing_ok=True)
             print(
                 json.dumps({"status": "error", "code": "teacher_import_failed", "detail": str(exc)}),
                 file=sys.stderr,
