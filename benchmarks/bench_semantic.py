@@ -127,7 +127,7 @@ def main() -> int:
             )
 
             # Warm the tokenizer and ONNX session before timed requests.
-            for warmup in range(3):
+            for _ in range(3):
                 bc_text(
                     connection,
                     settings,

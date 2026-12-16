@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from collections.abc import Mapping
 from typing import Any
 
 from memora.claims import ExtractionPayload, store_extraction
@@ -12,7 +12,6 @@ from memora.clock import utc_timestamp
 from memora.config import Settings
 from memora.extractors import (
     ExtractionProvider,
-    ExtractionProviderError,
     run_provider_extraction,
 )
 from memora.ingest import IngestResult, ingest_text
@@ -200,7 +199,11 @@ def bc_text(
                 extraction_stats = dict(extracted.extraction.stats)
                 extraction_status = "provider_extraction_completed"
 
-        if semantic_active and embedder is not None and extraction_status in {"provided_payload_validated", "provider_extraction_completed"}:
+        extraction_completed = extraction_status in {
+            "provided_payload_validated",
+            "provider_extraction_completed",
+        }
+        if semantic_active and embedder is not None and extraction_completed:
             try:
                 index_episode_claim_embeddings(
                     connection,

@@ -5,7 +5,7 @@ They are derived only from entity IDs already validated by the extraction layer.
 """
 from __future__ import annotations
 
-import sqlite3
+from typing import Any
 
 from memora.config import Settings
 
@@ -14,7 +14,7 @@ _ASSOCIATION_LIMIT = 40
 
 
 def associate_claims_for_run(
-    connection: sqlite3.Connection,
+    connection: Any,
     settings: Settings,
     run_id: str,
     created_at: str,
