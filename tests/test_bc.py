@@ -52,10 +52,13 @@ def test_bc_retrieves_related_memory_and_stores_messy_paragraph(database):
     assert result.episode_id is not None
     assert result.episode_id != old_episode
     assert result.semantic_enabled is True
-    assert old_episode in {
+    related_episode_ids = {
         item["memory_id"] for item in result.related
         if item["memory_type"] == "episode"
     }
+    assert old_episode in related_episode_ids
+    # BC searches the post-ingest state, so the current episode is eligible too.
+    assert result.episode_id in related_episode_ids
     assert result.related[0]["rank"] == 1
     assert result.elapsed_ms >= 0
     assert database.execute(
@@ -91,3 +94,20 @@ def test_bc_survives_optional_embedding_failure(database):
     assert result.stored is True
     assert result.semantic_enabled is False
     assert result.semantic_index_status == "not_enabled"
+
+
+
+def test_bc_retrieves_the_new_episode_after_ingest(database):
+    result = bc_text(
+        database,
+        Settings(),
+        "A new synthetic memory says Alex likes astronomy.",
+        store_input=True,
+    )
+
+    assert result.episode_id is not None
+    assert result.stored is True
+    assert any(
+        item["memory_type"] == "episode" and item["memory_id"] == result.episode_id
+        for item in result.related
+    )
