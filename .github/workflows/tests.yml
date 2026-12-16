@@ -90,3 +90,18 @@ jobs:
         run: python benchmarks/bench_memory.py
       - name: Run 1,000-episode ingest and retrieval benchmark
         run: python benchmarks/bench_pipeline.py --episodes 1000 --queries 100
+
+  semantic-benchmark:
+    # The push event runs once per branch commit; avoid duplicating a model download on pull_request.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install project, development and semantic dependencies
+        run: python -m pip install -e ".[semantic,dev]"
+      - name: Run MiniLM-backed BC benchmark
+        run: python benchmarks/bench_semantic.py --episodes 500 --queries 100 --threads 2
