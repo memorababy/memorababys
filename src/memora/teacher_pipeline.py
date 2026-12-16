@@ -141,9 +141,6 @@ def build_teacher_prompt_manifest(
         raise ValueError("teacher_prompt_limit_must_be_between_1_and_50")
     tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
     validate_teacher_dataset_jsonl(dataset_content, tokens)
-    if not isinstance(candidates_content, str) or len(candidates_content.encode("utf-8")) > _MAX_CANDIDATE_BYTES:
-        raise ValueError("teacher_candidates_invalid_or_too_large")
-    validate_teacher_dataset_jsonl(dataset_content, tokens)
 
     selected: list[dict[str, Any]] = []
     for line in split_jsonl_lines(dataset_content):
@@ -199,6 +196,9 @@ def import_teacher_proposals_jsonl(
     rejects changes to the underlying dataset made after the prompt was created.
     """
     tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
+    if not isinstance(candidates_content, str) or len(candidates_content.encode("utf-8")) > _MAX_CANDIDATE_BYTES:
+        raise ValueError("teacher_candidates_invalid_or_too_large")
+    validate_teacher_dataset_jsonl(dataset_content, tokens)
     if not isinstance(manifest_content, str) or len(manifest_content.encode("utf-8")) > _MAX_PROMPT_BYTES:
         raise ValueError("teacher_manifest_invalid")
     manifest = TeacherPromptManifest.model_validate(
