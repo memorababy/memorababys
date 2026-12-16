@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
+import hmac
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -31,6 +31,7 @@ _SHA256_PATTERN = r"^[0-9a-f]{64}$"
 _ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
 _MAX_PROMPT_TASKS = 50
 _MAX_PROMPT_BYTES = 5 * 1024 * 1024
+_MAX_CANDIDATE_BYTES = 5 * 1024 * 1024
 
 
 class PromptTask(BaseModel):
@@ -130,6 +131,9 @@ def build_teacher_prompt_manifest(
         raise ValueError("teacher_prompt_limit_must_be_between_1_and_50")
     tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
     validate_teacher_dataset_jsonl(dataset_content, tokens)
+    if not isinstance(candidates_content, str) or len(candidates_content.encode("utf-8")) > _MAX_CANDIDATE_BYTES:
+        raise ValueError("teacher_candidates_invalid_or_too_large")
+    validate_teacher_dataset_jsonl(dataset_content, tokens)
 
     selected: list[dict[str, Any]] = []
     for line in split_jsonl_lines(dataset_content):
@@ -185,7 +189,6 @@ def import_teacher_proposals_jsonl(
     rejects changes to the underlying dataset made after the prompt was created.
     """
     tokens = validate_reviewer_tokens({} if reviewer_tokens is None else reviewer_tokens)
-    report = validate_teacher_dataset_jsonl(dataset_content, tokens)
     if not isinstance(manifest_content, str) or len(manifest_content.encode("utf-8")) > _MAX_PROMPT_BYTES:
         raise ValueError("teacher_manifest_invalid")
     manifest = TeacherPromptManifest.model_validate(
@@ -250,6 +253,8 @@ def import_teacher_proposals_jsonl(
         }
         try:
             extraction = ExtractionPayload.model_validate(extraction_data)
+            if any(not entity.mentions for entity in extraction.entities):
+                raise ValueError("teacher_entity_requires_source_mention")
             validate_extraction_payload(task.source_text, extraction)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"teacher_candidate_{example_id}_invalid_extraction") from exc
@@ -291,6 +296,5 @@ def import_teacher_proposals_jsonl(
 
 def hmac_compare_hex(left: str, right: str) -> bool:
     """Constant-time compare for canonical SHA-256 hex strings."""
-    import hmac
 
     return hmac.compare_digest(left.encode("ascii"), right.encode("ascii"))
