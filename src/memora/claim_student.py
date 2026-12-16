@@ -47,6 +47,9 @@ _FIELD_NAMES = (
     "valid_to",
     "time_notes",
 )
+_MANDATORY_FIELDS = (
+    "predicate_id", "object_kind", "assertion_mode", "polarity", "hedged", "attribution_roles"
+)
 _ASSERTION_MODES = {"stated", "reported", "believed", "hypothetical", "inferred"}
 _ATTRIBUTION_ACTS = {"said", "believes", "supposes"}
 
