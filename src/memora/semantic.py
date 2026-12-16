@@ -234,7 +234,7 @@ def _download_assets(
     expected_sha256: str,
 ) -> tuple[Path, Path]:
     try:
-        from huggingface_hub import hf_hub_download
+        from huggingface_hub import hf_hub_download  # type: ignore[import-not-found]
     except ImportError as exc:
         raise SemanticUnavailable("install MEMORA's semantic extra to download the MiniLM model") from exc
 
@@ -252,8 +252,8 @@ def _download_assets(
     if not model_path.is_file() or model_path.stat().st_size > MINILM_MAX_FILE_BYTES:
         raise SemanticUnavailable("downloaded MiniLM ONNX file is missing or exceeds the 30 MiB limit")
     digest = hashlib.sha256()
-    with model_path.open("rb") as model_file:
-        for chunk in iter(lambda: model_file.read(1024 * 1024), b""):
+    with model_path.open("rb") as model_handle:
+        for chunk in iter(lambda: model_handle.read(1024 * 1024), b""):
             digest.update(chunk)
     if digest.hexdigest() != expected_sha256:
         raise SemanticUnavailable("downloaded MiniLM ONNX file failed SHA-256 verification")
@@ -291,9 +291,9 @@ class MiniLMOnnxEmbedder:
             raise ValueError("intra_op_threads must be between 1 and 4")
         model_file, model_id, expected_sha256 = _model_artifact_for_arch()
         try:
-            import numpy as np
-            import onnxruntime as ort
-            from tokenizers import Tokenizer
+            import numpy as np  # type: ignore[import-not-found]
+            import onnxruntime as ort  # type: ignore[import-not-found]
+            from tokenizers import Tokenizer  # type: ignore[import-not-found]
         except ImportError as exc:
             raise SemanticUnavailable("install MEMORA's semantic extra before loading MiniLM") from exc
 
