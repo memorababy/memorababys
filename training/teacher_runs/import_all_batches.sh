@@ -2,7 +2,7 @@
 # Build the cumulative 50-record GPT-6 teacher dataset from the committed batches.
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 input="training/seed/proposed.jsonl"
