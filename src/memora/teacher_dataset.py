@@ -215,6 +215,10 @@ def _review_message(record: TeacherDatasetRecord) -> bytes:
         raise ValueError("review_metadata_required")
     signed_record = record.model_dump(mode="json", exclude={"review"})
     signed_review = record.review.model_dump(mode="json", exclude={"signature"})
+    if record.review.method == "hmac-sha256":
+        # Preserve the original HMAC message format for existing signed datasets.
+        for key in ("method", "github_repository", "github_pull_request", "github_comment_id"):
+            signed_review.pop(key, None)
     payload = {"record": signed_record, "review": signed_review}
     return json.dumps(
         payload,
@@ -312,8 +316,8 @@ def _fetch_github_approval_comment(comment_id: int) -> dict[str, Any] | None:
 
 
 def _github_approval_block(comment_body: str) -> dict[str, Any] | None:
-    marker = "<!-- MEMORA-DATASET-APPROVAL-V1\\n"
-    end_marker = "\\n-->"
+    marker = "<!-- MEMORA-DATASET-APPROVAL-V1\n"
+    end_marker = "\n-->"
     start = comment_body.find(marker)
     if start < 0:
         return None
