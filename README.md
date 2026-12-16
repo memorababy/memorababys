@@ -4,7 +4,7 @@
 
 ## Current status
 
-The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. This feature adds optional quantized MiniLM ONNX embeddings, model-versioned vector storage, bounded semantic candidate retrieval, deterministic claim associations and a combined `POST /v1/bc` operation. The synthetic extraction corpus still has 50 teacher proposals and zero approved labels; no extraction student or learned retrieval ranker has been trained. MiniLM is an embedding encoder, not a fact-extraction model.
+The storage/retrieval foundation, authenticated redaction, provider-neutral extraction, signed teacher-data review, accepted-only split export, and leakage-safe student evaluation are in `main`. This feature adds optional quantized MiniLM ONNX embeddings, model-versioned vector storage, bounded semantic candidate retrieval, deterministic claim associations and a combined `POST /v1/bc` operation. The canonical seed corpus still has 50 pending proposals and zero approved labels; a separate five-example GPT-6 candidate batch is available under `training/teacher_runs/batch-001/` but remains unreviewed and ineligible for training. No extraction student or learned retrieval ranker has been trained. MiniLM is an embedding encoder, not a fact-extraction model.
 
 ## Requirements
 
