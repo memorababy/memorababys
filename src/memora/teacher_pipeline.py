@@ -206,7 +206,11 @@ def build_teacher_prompt_manifest(
         if not line.strip():
             continue
         record = TeacherDatasetRecord.model_validate(_strict_json_object(line, error_code="dataset_invalid_json"))
-        if record.split != split or record.annotation_status != "proposed":
+        if (
+            record.split != split
+            or record.annotation_status != "proposed"
+            or (record.teacher_id == _TEACHER_ID and record.teacher_version == _TEACHER_VERSION)
+        ):
             continue
         if pending_index < offset:
             pending_index += 1
