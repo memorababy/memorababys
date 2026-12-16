@@ -390,3 +390,67 @@ def test_gpt6_batch_002_imports_next_five_train_prompt_tasks():
         assert record["annotation_status"] == "proposed"
         assert record["review"] is None
 
+def test_all_teacher_batches_combine_sequentially_without_reprompting():
+    repository_root = Path(__file__).resolve().parents[1]
+    dataset_path = repository_root / "training" / "seed" / "proposed.jsonl"
+    dataset_content = dataset_path.read_text(encoding="utf-8")
+    batch_plan = [
+        ("train", 5, "batch-001"),
+        ("train", 5, "batch-002"),
+        ("train", 20, "batch-003"),
+        ("validation", 10, "batch-004"),
+        ("test", 10, "batch-005"),
+    ]
+
+    current_dataset = dataset_content
+    imported_ids: set[str] = set()
+    for split, expected_count, batch_name in batch_plan:
+        candidates_path = (
+            repository_root
+            / "training"
+            / "teacher_runs"
+            / batch_name
+            / "gpt6-candidates.jsonl"
+        )
+        manifest = build_teacher_prompt_manifest(
+            current_dataset,
+            split=split,  # type: ignore[arg-type]
+            limit=expected_count,
+            offset=0,
+        )
+        manifest_tasks = json.loads(manifest)["tasks"]
+        task_ids = {task["example_id"] for task in manifest_tasks}
+        assert len(task_ids) == expected_count
+        assert imported_ids.isdisjoint(task_ids)
+
+        next_dataset, summary = import_teacher_proposals_jsonl(
+            current_dataset,
+            manifest,
+            candidates_path.read_text(encoding="utf-8"),
+        )
+        assert summary["imported"] == expected_count
+        assert summary["accepted"] == 0
+        assert summary["training_eligible"] == 0
+        imported_ids.update(task_ids)
+        current_dataset = next_dataset
+
+    final_report = validate_teacher_dataset_jsonl(current_dataset)
+    final_rows = [
+        json.loads(line)
+        for line in current_dataset.splitlines()
+        if line.strip()
+    ]
+    assert len(imported_ids) == 50
+    assert final_report.records == 50
+    assert final_report.proposed == 50
+    assert final_report.accepted == 0
+    assert final_report.training_eligible == 0
+    assert final_report.evaluation_eligible == 0
+    assert all(
+        record["teacher_id"] == "gpt-6"
+        and record["teacher_version"] == "gpt-6-prompt-v1"
+        and record["annotation_status"] == "proposed"
+        and record["review"] is None
+        for record in final_rows
+    )
+
