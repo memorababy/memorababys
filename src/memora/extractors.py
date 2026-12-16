@@ -423,6 +423,11 @@ class ProviderPool:
     def provider_ids(self) -> tuple[str, ...]:
         return tuple(provider.provider_id for provider in self._providers)
 
+    @property
+    def provider_id(self) -> str:
+        """Stable protocol identity for the pool as a single extraction adapter."""
+        return "provider-pool"
+
     def extract(self, text: str) -> ProviderOutput:
         while True:
             selected: ExtractionProvider | None = None
