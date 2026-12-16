@@ -646,6 +646,8 @@ def retrieve_text(
             )
 
     semantic_candidates_truncated = False
+    semantic_segment_candidates: list[tuple[str, float]] = []
+    semantic_claim_candidates: list[tuple[str, float]] = []
     semantic_segment_scores: dict[str, float] = {}
     semantic_claim_scores: dict[str, float] = {}
     if vectors is not None and embedding_model_id is not None:
