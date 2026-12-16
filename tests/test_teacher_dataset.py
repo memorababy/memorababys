@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from memora.teacher_dataset import (
     reviewer_id_for_token,
     reviewer_tokens_from_env,
     sign_teacher_dataset_record,
+    sign_teacher_dataset_record_github_comment,
     validate_reviewer_tokens,
     validate_teacher_dataset_jsonl,
 )
@@ -557,3 +559,101 @@ def test_teacher_batch_three_covers_relations_time_and_abstention_cases():
     assert iris["mode"] == "reported"
     assert iris["hedged"] is True
     assert iris["time_notes"] == {"relative_time": "tomorrow"}
+
+def test_github_owner_comment_attestation_accepts_only_exact_approved_record():
+    reviewed_at = datetime(2026, 12, 16, 21, 48, 15, tzinfo=UTC)
+    signed = sign_teacher_dataset_record_github_comment(
+        _record('Ada said, "I like pears."'),
+        reviewer_id="memorababy",
+        github_comment_id=7786859211,
+        reviewed_at=reviewed_at,
+        note="Repository owner approved this starter annotation in PR #61.",
+    )
+    approval = {
+        "repository": "memorababy/memorababys",
+        "pull_request": 61,
+        "decision": "accept",
+        "reviewer_id": "memorababy",
+        "record_digests": {"example-1": signed["review"]["signature"]},
+    }
+    comment = {
+        "id": 7786859211,
+        "html_url": "https://github.com/memorabababy/memorababys/pull/61#issuecomment-7786859211",
+        "created_at": "2026-12-16T21:48:15Z",
+        "user": {"login": "memorababy"},
+        "body": (
+            "Owner approval recorded.\\n\\n<!-- MEMORA-DATASET-APPROVAL-V1\\n"
+            + json.dumps(approval, sort_keys=True)
+            + "\\n-->"
+        ),
+    }
+    content = _jsonl(signed)
+
+    report = validate_teacher_dataset_jsonl(
+        content,
+        github_approval_comments={7786859211: comment},
+    )
+    assert report.accepted == 1
+    assert report.training_eligible == 1
+
+    exported = export_accepted_teacher_data_jsonl(
+        content,
+        split="train",
+        github_approval_comments={7786859211: comment},
+    )
+    assert json.loads(exported)["example_id"] == "example-1"
+
+
+def test_github_owner_comment_attestation_rejects_tampering_and_wrong_author():
+    reviewed_at = datetime(2026, 12, 16, 21, 48, 15, tzinfo=UTC)
+    signed = sign_teacher_dataset_record_github_comment(
+        _record('Ada said, "I like pears."'),
+        reviewer_id="memorababy",
+        github_comment_id=7786859211,
+        reviewed_at=reviewed_at,
+        note="Repository owner approved this starter annotation in PR #61.",
+    )
+    approval = {
+        "repository": "memorababy/memorababys",
+        "pull_request": 61,
+        "decision": "accept",
+        "reviewer_id": "memorababy",
+        "record_digests": {"example-1": signed["review"]["signature"]},
+    }
+    comment = {
+        "id": 7786859211,
+        "html_url": "https://github.com/memorabababy/memorababys/pull/61#issuecomment-7786859211",
+        "created_at": "2026-12-16T21:48:15Z",
+        "user": {"login": "memorababy"},
+        "body": "<!-- MEMORA-DATASET-APPROVAL-V1\\n" + json.dumps(approval) + "\\n-->",
+    }
+
+    tampered = json.loads(_jsonl(signed))
+    tampered["extraction"]["claims"][0]["object_value"] = "likes apples"
+    with pytest.raises(ValueError, match="invalid_review_signature"):
+        validate_teacher_dataset_jsonl(
+            _jsonl(tampered),
+            github_approval_comments={7786859211: comment},
+        )
+
+    wrong_author = {**comment, "user": {"login": "someone-else"}}
+    with pytest.raises(ValueError, match="invalid_review_signature"):
+        validate_teacher_dataset_jsonl(
+            _jsonl(signed),
+            github_approval_comments={7786859211: wrong_author},
+        )
+
+
+def test_github_owner_comment_review_requires_trusted_pull_request():
+    proposal = _record('Ada said, "I like pears."')
+    signed = sign_teacher_dataset_record_github_comment(
+        proposal,
+        reviewer_id="memorababy",
+        github_comment_id=7786859211,
+        reviewed_at=datetime(2026, 12, 16, 21, 48, 15, tzinfo=UTC),
+        note="Owner approval.",
+    )
+    signed["review"]["github_pull_request"] = 62
+    with pytest.raises(ValueError, match="github_review_repository_or_pull_request_not_trusted"):
+        validate_teacher_dataset_jsonl(_jsonl(signed))
+
