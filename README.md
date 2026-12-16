@@ -71,9 +71,9 @@ The current HTTP routes are:
 - `POST /v1/ingest` — store one synthetic text episode.
 - `GET /v1/episodes/{episode_id}` — return the original episode and its segments.
 - `POST /v1/episodes/{episode_id}/extractions` — validate and store caller-supplied entities, claims and evidence.
-- `POST /v1/episodes/{episode_id}/extract` — call an injected provider adapter; returns 503 if no provider is configured.
+- `POST /v1/episodes/{episode_id}/extract` — call the configured DeepSeek provider pool or an injected adapter; returns 503 if extraction is not configured.
 - `POST /v1/retrieve` — return lexical matches plus optional semantic matches and bounded relationship expansion.
-- `POST /v1/bc` — retrieve related context from a paragraph before storing the paragraph; accepts optional validated extraction JSON or an explicitly enabled extractor.
+- `POST /v1/bc` — retrieve related context before storing the paragraph; accepts optional validated extraction JSON or explicitly requested configured extraction.
 - `POST /v1/redactions` — create a non-destructive redaction plan. The requester identity is derived from an operator bearer token.
 - `POST /v1/redactions/{redaction_id}/execute` — execute only the exact approved plan, authenticated as a different configured operator.
 
@@ -95,7 +95,7 @@ See [the architecture baseline](docs/architecture.md). The original text is pres
 
 Retrieval combines SQLite FTS5, optional MiniLM semantic vectors and bounded explicit relationship expansion. `BC` retrieves before storing its incoming paragraph, so it cannot return itself as a match. It independently embeds up to eight sentence/quoted fragments to handle multi-topic and run-on input. Its relevance values are relative rank scores, not probabilities or factual confidence. See [model setup](models/README.md) and [the performance budget](docs/performance-budget.md).
 
-Provider adapters implement the provider-neutral `ExtractionProvider` protocol. `ProviderPool` rotates across up to 32 uniquely identified instances and enforces a per-instance cooldown (60 seconds by default). The HTTP extraction route opens short-lived database connections before and after inference, so provider network latency and cooldown waits do not occupy database concurrency slots. Adapter implementations must still enforce their own network timeouts and protect provider credentials; no provider SDK or secret is bundled.
+Provider adapters implement the provider-neutral `ExtractionProvider` protocol. MEMORA includes an optional standard-library DeepSeek Chat Completions adapter. Configure `MEMORA_DEEPSEEK_API_KEYS` as a JSON object mapping opaque provider IDs to API keys; the default model is `deepseek-flash`, and `MEMORA_DEEPSEEK_MODEL`, `MEMORA_DEEPSEEK_BASE_URL`, `MEMORA_DEEPSEEK_TIMEOUT_SECONDS`, `MEMORA_DEEPSEEK_MAX_TOKENS` and `MEMORA_DEEPSEEK_COOLDOWN_SECONDS` can override its defaults. The default API app leaves extraction disabled when no key map is configured. Store these values in the process environment or a secret manager, never in Git or SQLite. `ProviderPool` rotates across up to 32 uniquely identified instances and enforces a per-instance cooldown (60 seconds by default). The HTTP extraction and BC routes open short-lived database connections before and after inference, so provider network latency and cooldown waits do not occupy database concurrency slots. DeepSeek JSON mode is followed by MEMORA's own strict schema/evidence validation; valid JSON alone does not establish factual correctness.
 
 A redaction is reported as logically completed immediately after its database transaction commits. It is marked physically scrubbed only after a successful `PRAGMA wal_checkpoint(TRUNCATE)`. If an active reader prevents truncation, the result includes `scrub_pending: true`; close long-running readers and retry:
 
