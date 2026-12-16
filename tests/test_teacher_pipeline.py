@@ -322,3 +322,71 @@ def test_gpt6_batch_001_imports_against_first_five_train_prompt_tasks():
         assert record["teacher_version"] == "gpt-6-prompt-v1"
         assert record["annotation_status"] == "proposed"
         assert record["review"] is None
+
+def test_teacher_prompt_pack_supports_bounded_offset_over_pending_records():
+    first = _record("teacher-001", "train")
+    validation = _record("teacher-002", "validation", 'Ada said, "I like pears today."')
+    second = _record("teacher-003", "train", 'Ada said, "I like pears tomorrow."')
+    third = _record("teacher-004", "train", 'Ada said, "I like pears next week."')
+
+    manifest = json.loads(
+        build_teacher_prompt_manifest(
+            _dataset(first, validation, second, third),
+            split="train",
+            limit=1,
+            offset=1,
+        )
+    )
+
+    assert [task["example_id"] for task in manifest["tasks"]] == ["teacher-003"]
+
+
+@pytest.mark.parametrize("offset", [-1, 10_001, True, 1.5])
+def test_teacher_prompt_pack_rejects_invalid_offsets(offset):
+    record = _record()
+    with pytest.raises(ValueError, match="teacher_prompt_offset_must_be_between_0_and_10000"):
+        build_teacher_prompt_manifest(_dataset(record), split="train", offset=offset)  # type: ignore[arg-type]
+
+
+def test_gpt6_batch_002_imports_next_five_train_prompt_tasks():
+    repository_root = Path(__file__).resolve().parents[1]
+    dataset_path = repository_root / "training" / "seed" / "proposed.jsonl"
+    candidates_path = (
+        repository_root / "training" / "teacher_runs" / "batch-002" / "gpt6-candidates.jsonl"
+    )
+    dataset_content = dataset_path.read_text(encoding="utf-8")
+    candidates_content = candidates_path.read_text(encoding="utf-8")
+    manifest = build_teacher_prompt_manifest(
+        dataset_content,
+        split="train",
+        limit=5,
+        offset=5,
+    )
+    manifest_tasks = json.loads(manifest)["tasks"]
+
+    output, summary = import_teacher_proposals_jsonl(
+        dataset_content,
+        manifest,
+        candidates_content,
+    )
+    updated_records = [
+        json.loads(line)
+        for line in output.splitlines()
+        if line.strip()
+    ]
+    updated_by_id = {record["example_id"]: record for record in updated_records}
+
+    expected_ids = ["seed-008", "seed-011", "seed-012", "seed-013", "seed-014"]
+    assert [task["example_id"] for task in manifest_tasks] == expected_ids
+    assert summary["imported"] == 5
+    assert summary["records"] == 50
+    assert summary["proposed"] == 50
+    assert summary["accepted"] == 0
+    assert summary["training_eligible"] == 0
+    for example_id in expected_ids:
+        record = updated_by_id[example_id]
+        assert record["teacher_id"] == "gpt-6"
+        assert record["teacher_version"] == "gpt-6-prompt-v1"
+        assert record["annotation_status"] == "proposed"
+        assert record["review"] is None
+
