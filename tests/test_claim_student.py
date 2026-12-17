@@ -907,6 +907,101 @@ def test_end_to_end_evaluator_refuses_test_or_mismatched_training_provenance():
         evaluate_claim_student_end_to_end(mismatched_entity_model, claim_model, validation_content, expected_split="validation")
 
 
+def test_end_to_end_evaluator_runs_local_entity_and_relation_students():
+    train_text = "Ada works for Acme Labs."
+    train_entities = _entities(
+        train_text, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0)
+    )
+    train_claim = _claim(
+        train_text, subject_ref="ada", predicate_id="works_for", object_entity_ref="acme"
+    )
+    validation_text = "Mira works for Nova Labs."
+    validation_entities = _entities(
+        validation_text, ("mira", "person", "Mira", 0), ("nova", "organization", "Nova Labs", 0)
+    )
+    validation_claim = _claim(
+        validation_text, subject_ref="mira", predicate_id="works_for", object_entity_ref="nova"
+    )
+    train = _jsonl(_row(
+        "tr-1", "g-train", "train", train_text, train_entities, [train_claim]
+    ))
+    validation = _jsonl(_row(
+        "va-1", "g-validation", "validation", validation_text, validation_entities, [validation_claim]
+    ))
+    entity_model = train_entity_student(train, validation).model
+    claim_model = train_claim_student(train, validation).model
+
+    from memora.claim_student import evaluate_claim_student_end_to_end
+
+    report, predictions = evaluate_claim_student_end_to_end(
+        entity_model, claim_model, validation, expected_split="validation"
+    )
+    assert report["entity_input"] == "local_entity_student_predictions"
+    assert report["examples"] == 1
+    assert report["training_examples"] == 1
+    assert report["training_digest_sha256"] == hashlib.sha256(train.encode("utf-8")).hexdigest()
+    assert report["entity_reference_alignment"]["method"] == "unique_exact_source_span"
+    assert "entity_mentions_by_span" in report
+    assert "entity_object_claim_structure" in report
+    assert "literal_claim_structure" in report
+
+    row = json.loads(predictions)
+    assert row["example_id"] == "va-1"
+    assert set(row["extraction"]) == {"entities", "claims"}
+    for entity in row["extraction"]["entities"]:
+        for mention in entity["mentions"]:
+            assert validation_text[mention["start_char"]:mention["end_char"]] == entity["name"]
+    for claim in row["extraction"]["claims"]:
+        evidence = claim["evidence"][0]
+        assert validation_text[evidence["start_char"]:evidence["end_char"]] == evidence["quote"]
+
+
+def test_end_to_end_evaluator_refuses_test_split_and_mismatched_training_models():
+    train_text = "Ada works for Acme Labs."
+    train_entities = _entities(
+        train_text, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0)
+    )
+    train_claim = _claim(
+        train_text, subject_ref="ada", predicate_id="works_for", object_entity_ref="acme"
+    )
+    validation_text = "Mira works for Nova Labs."
+    validation_entities = _entities(
+        validation_text, ("mira", "person", "Mira", 0), ("nova", "organization", "Nova Labs", 0)
+    )
+    validation_claim = _claim(
+        validation_text, subject_ref="mira", predicate_id="works_for", object_entity_ref="nova"
+    )
+    train = _jsonl(_row(
+        "tr-1", "g-train", "train", train_text, train_entities, [train_claim]
+    ))
+    validation = _jsonl(_row(
+        "va-1", "g-validation", "validation", validation_text, validation_entities, [validation_claim]
+    ))
+    entity_model = train_entity_student(train, validation).model
+    claim_model = train_claim_student(train, validation).model
+
+    from memora.claim_student import evaluate_claim_student_end_to_end
+
+    with pytest.raises(ValueError, match="validation_only"):
+        evaluate_claim_student_end_to_end(entity_model, claim_model, validation, expected_split="test")
+
+    other_text = "Rita works for Delta Labs."
+    other_entities = _entities(
+        other_text, ("rita", "person", "Rita", 0), ("delta", "organization", "Delta Labs", 0)
+    )
+    other_claim = _claim(
+        other_text, subject_ref="rita", predicate_id="works_for", object_entity_ref="delta"
+    )
+    other_train = _jsonl(_row(
+        "tr-1", "g-train", "train", other_text, other_entities, [other_claim]
+    ))
+    mismatched_entity_model = train_entity_student(other_train, validation).model
+    with pytest.raises(ValueError, match="training_provenance_mismatch"):
+        evaluate_claim_student_end_to_end(
+            mismatched_entity_model, claim_model, validation, expected_split="validation"
+        )
+
+
 def test_provider_uses_relation_student_only_when_explicitly_instantiated():
     text = "Ada works for Acme Labs."
     entity_rows = _entities(text, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0))
