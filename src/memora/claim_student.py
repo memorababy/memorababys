@@ -1364,6 +1364,8 @@ def add_source_cue_entities(
     )
     for sentence_start, sentence_end in _sentence_spans(text):
         sentence = text[sentence_start:sentence_end]
+        if "?" in sentence:
+            continue
         for match in participation_object.finditer(sentence):
             surface = match.group("object")
             start = sentence_start + match.start("object")
