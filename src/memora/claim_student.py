@@ -883,7 +883,7 @@ def predict_relation_claims(
     entities: Sequence[Mapping[str, Any]],
     model: ClaimStudentModel,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Predict only exact source-template matches; all unsupported paths abstain."""
+    """Predict train-supported cue relations and source-extractive literal claims."""
     if not isinstance(text, str) or not text.strip() or len(text) > 100_000 or "\x00" in text:
         raise ValueError("claim_student_source_text_invalid")
     if len(entities) > 256:
@@ -893,17 +893,35 @@ def predict_relation_claims(
     claims: list[dict[str, Any]] = []
     abstentions = {
         "unseen_template": 0,
+        "unseen_cue": 0,
         "ambiguous_template_head": 0,
         "literal_object_decoder_unavailable": 0,
+        "literal_claim_abstained": 0,
         "unsupported_predicate_or_object_kind": 0,
         "unresolved_attribution": 0,
         "unresolved_temporal_value": 0,
         "question_sentence": 0,
+        "ambiguous_pronoun_sentence": 0,
         "evidence_sentence_too_large": 0,
         "claim_output_limit": 0,
     }
     seen: set[str] = set()
+    generalized_pairs: set[tuple[int, str, str]] = set()
+    generalized_literal_subjects: set[tuple[int, str]] = set()
 
+    def add_claim(claim: dict[str, Any]) -> bool:
+        signature = _canonical_json(claim)
+        if signature in seen:
+            return False
+        if len(claims) >= 256:
+            abstentions["claim_output_limit"] += 1
+            return False
+        seen.add(signature)
+        claims.append(claim)
+        return True
+
+    # Generalized entity-object relation heads: the cue family is learned from train
+    # targets, while argument identity and assertion metadata are bound to this source.
     for sentence_start, sentence_end in sentence_spans:
         sentence = text[sentence_start:sentence_end]
         if len(sentence) > 4_096:
@@ -917,22 +935,160 @@ def predict_relation_claims(
             if sentence_start <= item.start and item.end <= sentence_end
         ]
         for subject in in_sentence:
-            # Single-entity candidates train the object-kind head. Literal values are
-            # deliberately not synthesized by this baseline, so a match abstains.
-            literal_candidate = _make_candidate(
-                text, sentence_start, sentence_end, in_sentence, subject, None
-            )
-            if literal_candidate is not None:
-                literal_template = model.templates.get(literal_candidate.key)
-                if literal_template is None:
-                    abstentions["unseen_template"] += 1
-                elif "object_kind" in literal_template.ambiguous_heads:
+            for object_mention in in_sentence:
+                if subject.ref == object_mention.ref:
+                    continue
+                cue_id = _cue_id_between(text, subject, object_mention)
+                if cue_id is None:
+                    continue
+                cue_template = model.templates.get(_CUE_TEMPLATE_PREFIX + cue_id)
+                if cue_template is None:
+                    abstentions["unseen_cue"] += 1
+                    continue
+                if any(field in cue_template.ambiguous_heads for field in ("predicate_id", "object_kind")):
                     abstentions["ambiguous_template_head"] += 1
-                elif literal_template.fields.get("object_kind") == "literal":
-                    abstentions["literal_object_decoder_unavailable"] += 1
+                    continue
+                predicate_id = cue_template.fields.get("predicate_id")
+                if (
+                    cue_template.fields.get("object_kind") != "entity"
+                    or predicate_id not in _PREDICATE_OBJECT_KINDS
+                    or _PREDICATE_OBJECT_KINDS.get(str(predicate_id)) != "entity"
+                ):
+                    abstentions["unsupported_predicate_or_object_kind"] += 1
+                    continue
+                if not _cue_types_compatible(cue_id, subject, object_mention):
+                    abstentions["unsupported_predicate_or_object_kind"] += 1
+                    continue
+                decisions = _source_decisions(
+                    text, sentence_start, sentence_end, in_sentence, subject.ref
+                )
+                if (
+                    decisions["mode"] == "stated" and len(decisions["attributions"]) != 1
+                ) or (
+                    decisions["mode"] == "reported" and len(decisions["attributions"]) < 2
+                ):
+                    abstentions["unresolved_attribution"] += 1
+                    continue
+                if len(decisions["attributions"]) > 4:
+                    abstentions["unresolved_attribution"] += 1
+                    continue
+                time_notes = decisions.get("time_notes")
+                if not _valid_time_notes(time_notes, sentence):
+                    abstentions["unresolved_temporal_value"] += 1
+                    continue
+                evidence = _make_evidence(text, sentence_start, sentence_end, decisions)
+                claim: dict[str, Any] = {
+                    "subject_ref": subject.ref,
+                    "predicate_id": predicate_id,
+                    "object_entity_ref": object_mention.ref,
+                    "polarity": decisions["polarity"],
+                    "evidence": [evidence],
+                }
+                claim.update({
+                    key: value for key, value in decisions.items()
+                    if key in {"valid_from", "valid_from_precision", "valid_to", "valid_to_precision"}
+                })
+                if add_claim(claim):
+                    generalized_pairs.add((sentence_start, subject.ref, object_mention.ref))
+
+    # Literal has_attribute values are source-extractive. We deliberately do not
+    # resolve pronouns or paraphrase an unsupported object from context.
+    attribute_template = model.templates.get(_CUE_TEMPLATE_PREFIX + "attribute")
+    if (
+        attribute_template is not None
+        and not attribute_template.ambiguous_heads
+        and attribute_template.fields.get("predicate_id") == "has_attribute"
+        and attribute_template.fields.get("object_kind") == "literal"
+    ):
+        for sentence_start, sentence_end in sentence_spans:
+            sentence = text[sentence_start:sentence_end]
+            if len(sentence) > 4_096 or "?" in sentence:
+                continue
+            for clause_start, clause_end in _claim_clause_spans(text, sentence_start, sentence_end):
+                clause = text[clause_start:clause_end]
+                if _AMBIGUOUS_SUBJECT_PRONOUN_RE.search(clause):
+                    abstentions["ambiguous_pronoun_sentence"] += 1
+                    continue
+                in_clause = [
+                    item for item in mentions
+                    if clause_start <= item.start and item.end <= clause_end
+                ]
+                in_sentence = [
+                    item for item in mentions
+                    if sentence_start <= item.start and item.end <= sentence_end
+                ]
+                for subject in in_clause:
+                    has_entity_relation_cue = any(
+                        _cue_id_between(text, subject, object_mention) is not None
+                        for object_mention in in_clause
+                        if object_mention.ref != subject.ref
+                    )
+                    if has_entity_relation_cue:
+                        continue
+                    literal = _literal_value_for_subject(text, clause_start, clause_end, subject)
+                    if literal is None:
+                        continue
+                    object_value, literal_polarity = literal
+                    decisions = _source_decisions(
+                        text, clause_start, clause_end, in_sentence, subject.ref
+                    )
+                    decisions["polarity"] = literal_polarity
+                    if (
+                        decisions["mode"] == "stated" and len(decisions["attributions"]) != 1
+                    ) or (
+                        decisions["mode"] == "reported" and len(decisions["attributions"]) < 2
+                    ):
+                        abstentions["unresolved_attribution"] += 1
+                        continue
+                    if len(decisions["attributions"]) > 4:
+                        abstentions["unresolved_attribution"] += 1
+                        continue
+                    if not _valid_time_notes(decisions.get("time_notes"), clause):
+                        abstentions["unresolved_temporal_value"] += 1
+                        continue
+                    evidence = _make_evidence(text, clause_start, clause_end, decisions)
+                    claim = {
+                        "subject_ref": subject.ref,
+                        "predicate_id": "has_attribute",
+                        "object_value": object_value,
+                        "polarity": literal_polarity,
+                        "evidence": [evidence],
+                    }
+                    claim.update({
+                        key: value for key, value in decisions.items()
+                        if key in {"valid_from", "valid_from_precision", "valid_to", "valid_to_precision"}
+                    })
+                    if add_claim(claim):
+                        generalized_literal_subjects.add((sentence_start, subject.ref))
+
+    # Exact normalized sentence templates remain a high-precision fallback for
+    # patterns that have explicit training support but no generalized cue rule.
+    for sentence_start, sentence_end in sentence_spans:
+        sentence = text[sentence_start:sentence_end]
+        if len(sentence) > 4_096 or "?" in sentence:
+            continue
+        in_sentence = [
+            item for item in mentions
+            if sentence_start <= item.start and item.end <= sentence_end
+        ]
+        for subject in in_sentence:
+            if (sentence_start, subject.ref) not in generalized_literal_subjects:
+                literal_candidate = _make_candidate(
+                    text, sentence_start, sentence_end, in_sentence, subject, None
+                )
+                if literal_candidate is not None:
+                    literal_template = model.templates.get(literal_candidate.key)
+                    if literal_template is None:
+                        abstentions["unseen_template"] += 1
+                    elif "object_kind" in literal_template.ambiguous_heads:
+                        abstentions["ambiguous_template_head"] += 1
+                    elif literal_template.fields.get("object_kind") == "literal":
+                        abstentions["literal_object_decoder_unavailable"] += 1
 
             for object_mention in in_sentence:
-                if object_mention.ref == subject.ref:
+                if object_mention.ref == subject.ref or (
+                    sentence_start, subject.ref, object_mention.ref
+                ) in generalized_pairs:
                     continue
                 candidate = _make_candidate(
                     text, sentence_start, sentence_end, in_sentence, subject, object_mention
@@ -959,27 +1115,22 @@ def predict_relation_claims(
                 ):
                     abstentions["unsupported_predicate_or_object_kind"] += 1
                     continue
+
                 mode = fields.get("assertion_mode")
                 polarity = fields.get("polarity")
                 hedged = fields.get("hedged")
                 if mode not in _ASSERTION_MODES or polarity not in {"affirmed", "negated"} or not isinstance(hedged, bool):
                     abstentions["ambiguous_template_head"] += 1
                     continue
-
-                other_refs = candidate.other_refs
                 attributions = _resolve_attributions(
                     fields.get("attribution_roles"),
                     candidate.subject_ref,
                     candidate.object_ref or "",
-                    other_refs,
+                    candidate.other_refs,
                 )
-                if attributions is None:
-                    abstentions["unresolved_attribution"] += 1
-                    continue
-                if mode == "stated" and len(attributions) != 1:
-                    abstentions["unresolved_attribution"] += 1
-                    continue
-                if mode == "reported" and len(attributions) < 2:
+                if attributions is None or (mode == "stated" and len(attributions) != 1) or (
+                    mode == "reported" and len(attributions) < 2
+                ):
                     abstentions["unresolved_attribution"] += 1
                     continue
 
@@ -1001,7 +1152,6 @@ def predict_relation_claims(
                     "quote": candidate.sentence,
                     "mode": mode,
                     "hedged": hedged,
-                    # Fixed placeholder, intentionally not calibrated as a probability.
                     "extraction_confidence": 0.5,
                     "attributions": attributions,
                 }
@@ -1015,23 +1165,17 @@ def predict_relation_claims(
                     "evidence": [evidence],
                 }
                 claim.update(temporal)
-                signature = _canonical_json(claim)
-                if signature not in seen:
-                    if len(claims) >= 256:
-                        abstentions["claim_output_limit"] += 1
-                        continue
-                    seen.add(signature)
-                    claims.append(claim)
+                add_claim(claim)
 
-    # Re-validate references, schema, offsets and exact quotes at the model boundary.
     payload = ExtractionPayload.model_validate({
         "extractor_name": "memora.student.relation",
-        "extractor_version": "relation-template-v1",
+        "extractor_version": "relation-cue-v2",
         "entities": [dict(item) for item in entities],
         "claims": claims,
     })
     validate_extraction_payload(text, payload)
     return claims, abstentions
+
 
 
 def _claim_signature(claim: Mapping[str, Any]) -> str:
