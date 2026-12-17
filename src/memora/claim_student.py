@@ -351,49 +351,6 @@ def _cue_types_compatible(cue_id: str, subject: _Mention, object_mention: _Menti
     return True
 
 
-def _cue_training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any]]]:
-    """Build train-only predicate heads over normalized relation cue families."""
-    text = example.input_text
-    target = example.target
-    mentions = _mentions_from_entities(target["entities"], len(text))
-    sentence_spans = _sentence_spans(text)
-    rows: list[tuple[str, dict[str, Any]]] = []
-
-    for raw_claim in target["claims"]:
-        claim = ClaimInput.model_validate(raw_claim)
-        if claim.object_entity_ref is None:
-            if claim.object_value is not None and claim.predicate_id == "has_attribute":
-                fields = {field: None for field in _FIELD_NAMES}
-                fields["valid_from"] = dict(empty_temporal)
-                fields["valid_to"] = dict(empty_temporal)
-                fields["predicate_id"] = "has_attribute"
-                fields["object_kind"] = "literal"
-                rows.append((_CUE_TEMPLATE_PREFIX + "attribute", fields))
-            continue
-        if claim.predicate_id not in _PREDICATE_OBJECT_KINDS:
-            continue
-        for evidence in claim.evidence:
-            containing = _sentence_for_span(sentence_spans, evidence.start_char, evidence.end_char)
-            if containing is None:
-                continue
-            start, end = containing
-            in_sentence = [item for item in mentions if start <= item.start and item.end <= end]
-            subjects = [item for item in in_sentence if item.ref == claim.subject_ref]
-            objects = [item for item in in_sentence if item.ref == claim.object_entity_ref]
-            for subject in subjects:
-                for object_mention in objects:
-                    cue_id = _cue_id_between(text, subject, object_mention)
-                    if cue_id is None or not _cue_types_compatible(cue_id, subject, object_mention):
-                        continue
-                    fields = {field: None for field in _FIELD_NAMES}
-                    fields["valid_from"] = dict(empty_temporal)
-                    fields["valid_to"] = dict(empty_temporal)
-                    fields["predicate_id"] = claim.predicate_id
-                    fields["object_kind"] = "entity"
-                    rows.append((_CUE_TEMPLATE_PREFIX + cue_id, fields))
-    return rows
-
-
 def _claim_clause_spans(text: str, start: int, end: int) -> list[tuple[int, int]]:
     """Split contrastive propositions while keeping their attribution preambles."""
     local = text[start:end]
