@@ -53,6 +53,46 @@ _MANDATORY_FIELDS = (
 _ASSERTION_MODES = {"stated", "reported", "believed", "hypothetical", "inferred"}
 _ATTRIBUTION_ACTS = {"said", "believes", "supposes"}
 
+_CUE_TEMPLATE_PREFIX = "__cue__:"
+_CUE_PATTERNS = (
+    ("employment", re.compile(r"\bwork(?:s|ed|ing)?\s+(?:for|at)\b", re.IGNORECASE)),
+    ("residence", re.compile(r"\bliv(?:e|es|ed|ing)\s+in\b", re.IGNORECASE)),
+    ("membership", re.compile(r"\b(?:join(?:s|ed|ing)|member\s+of)\b", re.IGNORECASE)),
+    ("participation", re.compile(r"\b(?:participat(?:e|es|ed|ing)\s+in|attend(?:s|ed|ing))\b", re.IGNORECASE)),
+    ("location", re.compile(r"\b(?:locat(?:e|es|ed|ing)|held\s+in)\b", re.IGNORECASE)),
+    ("relatedness", re.compile(r"\brelat(?:e|es|ed|ing)\s+to\b", re.IGNORECASE)),
+)
+_CUE_SUBJECT_TYPES: dict[str, set[str] | None] = {
+    "employment": {"person"},
+    "residence": {"person"},
+    "membership": {"person"},
+    "participation": {"person"},
+    "location": None,
+    "relatedness": None,
+}
+_CUE_OBJECT_TYPES: dict[str, set[str] | None] = {
+    "employment": {"organization"},
+    "residence": {"place"},
+    "membership": {"organization", "group"},
+    "participation": {"event", "project"},
+    "location": {"place"},
+    "relatedness": None,
+}
+_LITERAL_HEAD_RE = re.compile(
+    r"^\s*(?P<negative_aux>(?:(?:has|have|does|do|did|is|are|was|were)\s+(?:not|never)\s+|no\s+longer\s+))?"
+    r"(?P<verb>has|have|own(?:s|ed)?|like(?:s|d)?|visit(?:s|ed)?|move(?:s|d)?|"
+    r"train(?:s|ed|ing)?|speak(?:s|ing)?|resign(?:s|ed)?|appoint(?:s|ed)?|"
+    r"co-?found(?:s|ed)?|approv(?:e|es|ed)|confirm(?:s|ed)?|expir(?:e|es|ed)|"
+    r"join(?:s|ed|ing)|be|is|are|was|were)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_SUBJECT_PRONOUN_RE = re.compile(r"\b(?:she|he|they|her|him|their)\b", re.IGNORECASE)
+_MONTH_NUMBERS = {
+    "january": 1, "february": 2, "march": 3, "april": 4,
+    "may": 5, "june": 6, "july": 7, "august": 8,
+    "september": 9, "october": 10, "november": 11, "december": 12,
+}
+
 
 @dataclass(frozen=True, slots=True)
 class _Mention:
@@ -270,7 +310,278 @@ def _string_leaves(value: Any) -> list[str]:
 def _time_notes_are_source_bound(notes: dict[str, Any] | None, sentence: str) -> bool:
     if notes is None:
         return True
+    month_value = notes.get("month") if isinstance(notes, dict) else None
+    if isinstance(month_value, str) and re.fullmatch(r"\d{4}-\d{2}", month_value):
+        year, month = month_value.split("-")
+        month_number = int(month)
+        month_names = {number: name for name, number in _MONTH_NUMBERS.items()}
+        if month_number in month_names and re.search(
+            rf"\b{re.escape(month_names[month_number])}\s+{re.escape(year)}\b",
+            sentence,
+            re.IGNORECASE,
+        ):
+            remaining = {key: value for key, value in notes.items() if key != "month"}
+            return all(not leaf or leaf in sentence for leaf in _string_leaves(remaining))
     return all(not leaf or leaf in sentence for leaf in _string_leaves(notes))
+
+
+def _cue_id_between(text: str, subject: _Mention, object_mention: _Mention) -> str | None:
+    if subject.end > object_mention.start:
+        return None
+    between = text[subject.end:object_mention.start]
+    hits = [
+        (match.end(), cue_id)
+        for cue_id, pattern in _CUE_PATTERNS
+        for match in pattern.finditer(between)
+    ]
+    if not hits:
+        return None
+    # In a coordinated sentence, the cue closest to the object belongs to that pair.
+    return max(hits, key=lambda row: row[0])[1]
+
+
+def _cue_types_compatible(cue_id: str, subject: _Mention, object_mention: _Mention) -> bool:
+    subject_types = _CUE_SUBJECT_TYPES.get(cue_id)
+    object_types = _CUE_OBJECT_TYPES.get(cue_id)
+    if subject_types is not None and subject.entity_type not in subject_types:
+        return False
+    if object_types is not None and object_mention.entity_type not in object_types:
+        return False
+    return True
+
+
+def _cue_training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any]]]:
+    """Build train-only predicate heads over normalized relation cue families."""
+    text = example.input_text
+    target = example.target
+    mentions = _mentions_from_entities(target["entities"], len(text))
+    sentence_spans = _sentence_spans(text)
+    rows: list[tuple[str, dict[str, Any]]] = []
+
+    for raw_claim in target["claims"]:
+        claim = ClaimInput.model_validate(raw_claim)
+        if claim.object_entity_ref is None:
+            if claim.object_value is not None and claim.predicate_id == "has_attribute":
+                fields = {field: None for field in _FIELD_NAMES}
+                fields["predicate_id"] = "has_attribute"
+                fields["object_kind"] = "literal"
+                rows.append((_CUE_TEMPLATE_PREFIX + "attribute", fields))
+            continue
+        if claim.predicate_id not in _PREDICATE_OBJECT_KINDS:
+            continue
+        for evidence in claim.evidence:
+            containing = _sentence_for_span(sentence_spans, evidence.start_char, evidence.end_char)
+            if containing is None:
+                continue
+            start, end = containing
+            in_sentence = [item for item in mentions if start <= item.start and item.end <= end]
+            subjects = [item for item in in_sentence if item.ref == claim.subject_ref]
+            objects = [item for item in in_sentence if item.ref == claim.object_entity_ref]
+            for subject in subjects:
+                for object_mention in objects:
+                    cue_id = _cue_id_between(text, subject, object_mention)
+                    if cue_id is None or not _cue_types_compatible(cue_id, subject, object_mention):
+                        continue
+                    fields = {field: None for field in _FIELD_NAMES}
+                    fields["predicate_id"] = claim.predicate_id
+                    fields["object_kind"] = "entity"
+                    rows.append((_CUE_TEMPLATE_PREFIX + cue_id, fields))
+    return rows
+
+
+def _claim_clause_spans(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Split contrastive propositions while keeping their attribution preambles."""
+    local = text[start:end]
+    boundaries = list(re.finditer(r",\s*(?:but|while|whereas)\s+", local, re.IGNORECASE))
+    result: list[tuple[int, int]] = []
+    cursor = 0
+    for boundary in boundaries:
+        left, right = start + cursor, start + boundary.start()
+        while left < right and text[left].isspace():
+            left += 1
+        while right > left and text[right - 1].isspace():
+            right -= 1
+        if left < right:
+            result.append((left, right))
+        cursor = boundary.end()
+    left, right = start + cursor, end
+    while left < right and text[left].isspace():
+        left += 1
+    while right > left and text[right - 1].isspace():
+        right -= 1
+    if left < right:
+        result.append((left, right))
+    return result or [(start, end)]
+
+
+def _speaker_markers(
+    text: str,
+    clause_start: int,
+    clause_end: int,
+    mentions: Sequence[_Mention],
+) -> list[tuple[int, str, str]]:
+    """Return source-grounded speaker/ref markers in source order."""
+    markers: dict[tuple[int, str], str] = {}
+    verb_pattern = re.compile(
+        r"^\s+(said|says|told|reported|reports|believes|thinks|supposes)\b",
+        re.IGNORECASE,
+    )
+    for mention in mentions:
+        if mention.start < clause_start or mention.end > clause_end:
+            continue
+        match = verb_pattern.match(text[mention.end:clause_end])
+        if match is None:
+            continue
+        verb = match.group(1).casefold()
+        act = "believes" if verb in {"believes", "thinks"} else "supposes" if verb == "supposes" else "said"
+        markers[(mention.start, mention.ref)] = act
+
+    clause = text[clause_start:clause_end]
+    according = re.search(r"\baccording\s+to\s+(?:the\s+)?", clause, re.IGNORECASE)
+    if according is not None:
+        marker_start = clause_start + according.end()
+        comma = text.find(",", marker_start, clause_end)
+        search_end = clause_end if comma < 0 else comma
+        candidates = [
+            mention for mention in mentions
+            if marker_start <= mention.start and mention.end <= search_end
+        ]
+        if candidates:
+            chosen = min(candidates, key=lambda item: item.start)
+            markers[(chosen.start, chosen.ref)] = "said"
+    return [
+        (position, ref, act)
+        for (position, ref), act in sorted(markers.items())
+    ]
+
+
+def _source_time_notes(clause: str) -> dict[str, Any] | None:
+    weekday = re.search(
+        r"\bOn\s+(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b",
+        clause,
+        re.IGNORECASE,
+    )
+    if weekday is not None:
+        return {"expression": weekday.group(0), "resolved": False}
+    month = re.search(
+        r"\b(" + "|".join(_MONTH_NUMBERS) + r")\s+(20\d{2})\b",
+        clause,
+        re.IGNORECASE,
+    )
+    if month is not None:
+        number = _MONTH_NUMBERS[month.group(1).casefold()]
+        return {"month": f"{month.group(2)}-{number:02d}"}
+    relative = re.search(
+        r"\b(?:next\s+year|last\s+(?:spring|summer|autumn|fall|winter)|tomorrow|yesterday)\b",
+        clause,
+        re.IGNORECASE,
+    )
+    if relative is not None:
+        return {"relative_time": relative.group(0)}
+    return None
+
+
+def _source_validity_fields(clause: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for match in _DATE_RE.finditer(clause):
+        value = match.group(0)
+        prefix = clause[max(0, match.start() - 24):match.start()].casefold()
+        if re.search(r"\b(?:stopped|ceased|ended|left)\b", prefix):
+            result["valid_to"] = value
+            result["valid_to_precision"] = "year"
+        elif re.search(r"\b(?:in|by|since)\s*$", prefix):
+            result["valid_from"] = value
+            result["valid_from_precision"] = "year"
+    return result
+
+
+def _source_decisions(
+    text: str,
+    clause_start: int,
+    clause_end: int,
+    mentions: Sequence[_Mention],
+    subject_ref: str,
+) -> dict[str, Any]:
+    clause = text[clause_start:clause_end]
+    speakers = _speaker_markers(text, clause_start, clause_end, mentions)
+    conditional = re.search(r"\bif\b", clause, re.IGNORECASE) is not None
+    belief = any(act == "believes" for _, _, act in speakers)
+    named_reporter = any(ref != subject_ref for _, ref, _ in speakers)
+    if conditional:
+        mode = "hypothetical"
+        attributions = [{"entity_ref": None, "act": "supposes"}]
+    elif belief:
+        mode = "believed"
+        attributions = [{"entity_ref": None, "act": "said"}] + [
+            {"entity_ref": ref, "act": act} for _, ref, act in speakers
+        ]
+    elif named_reporter:
+        mode = "reported"
+        attributions = [{"entity_ref": None, "act": "said"}] + [
+            {"entity_ref": ref, "act": act} for _, ref, act in speakers
+        ]
+    elif speakers and all(ref == subject_ref for _, ref, _ in speakers):
+        mode = "stated"
+        attributions = [{"entity_ref": subject_ref, "act": speakers[-1][2]}]
+    else:
+        mode = "stated"
+        attributions = [{"entity_ref": None, "act": "said"}]
+
+    polarity = "negated" if re.search(
+        r"\b(?:not|never|no\s+longer|stopped|ceased)\b", clause, re.IGNORECASE
+    ) else "affirmed"
+    hedged = re.search(r"\b(?:may|might|probably|possibly|likely)\b", clause, re.IGNORECASE) is not None
+    return {
+        "mode": mode,
+        "polarity": polarity,
+        "hedged": hedged,
+        "attributions": attributions,
+        "time_notes": _source_time_notes(clause),
+        **_source_validity_fields(clause),
+    }
+
+
+def _literal_value_for_subject(
+    text: str,
+    clause_start: int,
+    clause_end: int,
+    subject: _Mention,
+) -> tuple[str, str] | None:
+    if subject.start < clause_start or subject.end > clause_end:
+        return None
+    clause = text[clause_start:clause_end]
+    if _AMBIGUOUS_SUBJECT_PRONOUN_RE.search(clause):
+        return None
+    tail = text[subject.end:clause_end]
+    match = _LITERAL_HEAD_RE.match(tail)
+    if match is None:
+        return None
+    value_start = match.start("verb")
+    value = tail[value_start:].strip().rstrip(" .!?;,:")
+    if not value or len(value) > 4_096:
+        return None
+    polarity = "negated" if match.group("negative_aux") else "affirmed"
+    return value, polarity
+
+
+def _make_evidence(
+    text: str,
+    start: int,
+    end: int,
+    decisions: Mapping[str, Any],
+) -> dict[str, Any]:
+    evidence: dict[str, Any] = {
+        "start_char": start,
+        "end_char": end,
+        "quote": text[start:end],
+        "mode": decisions["mode"],
+        "hedged": decisions["hedged"],
+        "extraction_confidence": 0.5,
+        "attributions": decisions["attributions"],
+    }
+    if decisions.get("time_notes") is not None:
+        evidence["time_notes"] = decisions["time_notes"]
+    return evidence
 
 
 def _attribution_roles(
@@ -352,6 +663,41 @@ def _decision_fields(
         "time_notes": evidence.time_notes,
     }
 
+
+
+
+def _cue_training_rows_for_example(example: TeacherExample) -> list[tuple[str, dict[str, Any]]]:
+    text = example.input_text
+    mentions = _mentions_from_entities(example.target["entities"], len(text))
+    sentence_spans = _sentence_spans(text)
+    rows: list[tuple[str, dict[str, Any]]] = []
+    for raw_claim in example.target["claims"]:
+        claim = ClaimInput.model_validate(raw_claim)
+        if claim.object_entity_ref is None:
+            if claim.predicate_id == "has_attribute" and claim.object_value is not None:
+                fields = {field: None for field in _FIELD_NAMES}
+                fields["predicate_id"] = "has_attribute"
+                fields["object_kind"] = "literal"
+                rows.append((_CUE_TEMPLATE_PREFIX + "attribute", fields))
+            continue
+        for evidence in claim.evidence:
+            containing = _sentence_for_span(sentence_spans, evidence.start_char, evidence.end_char)
+            if containing is None:
+                continue
+            start, end = containing
+            local = [item for item in mentions if start <= item.start and item.end <= end]
+            subjects = [item for item in local if item.ref == claim.subject_ref]
+            objects = [item for item in local if item.ref == claim.object_entity_ref]
+            for subject in subjects:
+                for object_mention in objects:
+                    cue_id = _cue_id_between(text, subject, object_mention)
+                    if cue_id is None or not _cue_types_compatible(cue_id, subject, object_mention):
+                        continue
+                    fields = {field: None for field in _FIELD_NAMES}
+                    fields["predicate_id"] = claim.predicate_id
+                    fields["object_kind"] = "entity"
+                    rows.append((_CUE_TEMPLATE_PREFIX + cue_id, fields))
+    return rows
 
 def _training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any]]]:
     text = example.input_text
@@ -806,6 +1152,8 @@ def train_claim_student(
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for example in train:
         for key, fields in _training_rows(example):
+            grouped[key].append(fields)
+        for key, fields in _cue_training_rows_for_example(example):
             grouped[key].append(fields)
     if not grouped:
         raise ValueError("claim_student_has_no_source_anchored_training_templates")
