@@ -1306,6 +1306,78 @@ def evaluate_claim_student(
 
 
 
+def add_source_cue_entities(
+    text: str,
+    entities: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Add only bounded relation-argument spans from explicit source constructions.
+
+    This does not resolve pronouns, infer entities from context, or change the
+    Phase 3A mention model. It captures the object of explicit participation
+    constructions and the two noun arguments of explicit locative constructions.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text) > 100_000 or "\x00" in text:
+        raise ValueError("cue_entity_source_text_invalid")
+    if len(entities) > 256:
+        raise ValueError("cue_entity_input_exceeds_schema_limit")
+    result = [dict(entity) for entity in entities]
+    occupied: set[tuple[int, int]] = set()
+    for entity in result:
+        for mention in entity.get("mentions", []):
+            if isinstance(mention, Mapping):
+                start, end = mention.get("start_char"), mention.get("end_char")
+                if isinstance(start, int) and not isinstance(start, bool) and isinstance(end, int) and not isinstance(end, bool):
+                    occupied.add((start, end))
+
+    def add_span(surface: str, start: int, entity_type: str) -> None:
+        nonlocal result
+        end = start + len(surface)
+        if (
+            not surface
+            or not surface.strip()
+            or end > len(text)
+            or len(result) >= 256
+            or (start, end) in occupied
+            or not text[start:end] == surface
+        ):
+            return
+        ref = f"cue-entity-{len(result) + 1:04d}"
+        result.append({
+            "ref": ref,
+            "entity_type": entity_type,
+            "name": surface,
+            "mentions": [{"start_char": start, "end_char": end, "confidence": 0.5}],
+        })
+        occupied.add((start, end))
+
+    participation_object = re.compile(
+        r"\b(?:attend(?:s|ed|ing)|participat(?:e|es|ed|ing)\s+in)\s+"
+        r"(?:the\s+)?(?P<object>(?:20\d{2}\s+)?[A-Za-z][\w'’-]*"
+        r"(?:\s+[A-Za-z][\w'’-]*){0,3})",
+        re.IGNORECASE,
+    )
+    location_pair = re.compile(
+        r"\b(?P<subject>[A-Za-z][\w'’-]*)\s+is\s+located\s+"
+        r"(?:beneath|under|in|at)\s+the\s+"
+        r"(?P<object>[A-Za-z][\w'’-]*(?:\s+[A-Za-z][\w'’-]*){0,1})",
+        re.IGNORECASE,
+    )
+    for sentence_start, sentence_end in _sentence_spans(text):
+        sentence = text[sentence_start:sentence_end]
+        for match in participation_object.finditer(sentence):
+            surface = match.group("object")
+            start = sentence_start + match.start("object")
+            add_span(surface, start, "event")
+        for match in location_pair.finditer(sentence):
+            subject = match.group("subject")
+            subject_start = sentence_start + match.start("subject")
+            add_span(subject, subject_start, "facility")
+            object_surface = match.group("object")
+            object_start = sentence_start + match.start("object")
+            add_span(object_surface, object_start, "place")
+    return result
+
+
 def evaluate_claim_student_end_to_end(
     entity_model: EntityStudentModel,
     claim_model: ClaimStudentModel,
@@ -1358,7 +1430,10 @@ def evaluate_claim_student_end_to_end(
     for example in examples:
         text = example.input_text
         teacher_entities = example.target["entities"]
-        predicted_entities = predict_entity_mentions(text, entity_model)
+        predicted_entities = add_source_cue_entities(
+            text,
+            predict_entity_mentions(text, entity_model),
+        )
         predicted_claims, abstentions = predict_relation_claims(text, predicted_entities, claim_model)
         predicted_claim_total += len(predicted_claims)
         for key, count in abstentions.items():
@@ -1726,7 +1801,7 @@ class LocalRelationStudentProvider:
         self._claim_model = claim_model
 
     def extract(self, text: str) -> ProviderOutput:
-        entities = predict_entity_mentions(text, self._entity_model)
+        entities = add_source_cue_entities(text, predict_entity_mentions(text, self._entity_model))
         claims, _ = predict_relation_claims(text, entities, self._claim_model)
         return ProviderOutput(
             extractor_name="memora.student.relation",
