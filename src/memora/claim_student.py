@@ -685,6 +685,8 @@ def _cue_training_rows_for_example(example: TeacherExample) -> list[tuple[str, d
         if claim.object_entity_ref is None:
             if claim.predicate_id == "has_attribute" and claim.object_value is not None:
                 fields = {field: None for field in _FIELD_NAMES}
+                fields["valid_from"] = dict(empty_temporal)
+                fields["valid_to"] = dict(empty_temporal)
                 fields["predicate_id"] = "has_attribute"
                 fields["object_kind"] = "literal"
                 rows.append((_CUE_TEMPLATE_PREFIX + "attribute", fields))
@@ -703,6 +705,8 @@ def _cue_training_rows_for_example(example: TeacherExample) -> list[tuple[str, d
                     if cue_id is None or not _cue_types_compatible(cue_id, subject, object_mention):
                         continue
                     fields = {field: None for field in _FIELD_NAMES}
+                    fields["valid_from"] = dict(empty_temporal)
+                    fields["valid_to"] = dict(empty_temporal)
                     fields["predicate_id"] = claim.predicate_id
                     fields["object_kind"] = "entity"
                     rows.append((_CUE_TEMPLATE_PREFIX + cue_id, fields))
