@@ -16,6 +16,7 @@ from memora.claim_student import (
     claim_student_model_from_json,
     claim_student_model_to_json,
     evaluate_claim_student,
+    evaluate_claim_student_end_to_end,
     train_claim_student,
 )
 from memora.clock import utc_timestamp
@@ -160,6 +161,17 @@ def build_parser() -> argparse.ArgumentParser:
     claim_student_evaluate.add_argument("--split", choices=("validation",), required=True)
     claim_student_evaluate.add_argument("--predictions", type=Path, required=True)
     claim_student_evaluate.add_argument("--report", type=Path, required=True)
+
+    claim_student_end_to_end = subparsers.add_parser(
+        "claim-student-evaluate-end-to-end",
+        help="evaluate the Phase 3A+3B local provider pipeline against teacher validation references only",
+    )
+    claim_student_end_to_end.add_argument("--entity-model", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--model", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--dataset", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--split", choices=("validation",), required=True)
+    claim_student_end_to_end.add_argument("--predictions", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--report", type=Path, required=True)
 
     semantic_index = subparsers.add_parser(
         "semantic-index",
@@ -665,6 +677,36 @@ def main() -> int:
         except (ValueError, OSError) as exc:
             print(json.dumps({
                 "status": "error", "code": "claim_student_evaluation_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "claim-student-evaluate-end-to-end":
+        try:
+            entity_model = student_model_from_json(args.entity_model.read_text(encoding="utf-8"))
+            claim_model = claim_student_model_from_json(args.model.read_text(encoding="utf-8"))
+            report, predictions = evaluate_claim_student_end_to_end(
+                entity_model,
+                claim_model,
+                args.dataset.read_text(encoding="utf-8"),
+                expected_split=args.split,
+            )
+            _publish_student_outputs({
+                args.predictions: predictions,
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\\n",
+            })
+            print(json.dumps({
+                "status": "ok",
+                "split": args.split,
+                "examples": report["examples"],
+                "report": str(args.report),
+                "predictions": str(args.predictions),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error",
+                "code": "claim_student_end_to_end_evaluation_failed",
+                "detail": str(exc),
             }), file=sys.stderr)
             return 2
 
