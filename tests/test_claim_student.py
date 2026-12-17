@@ -911,8 +911,18 @@ def test_relation_cue_entity_arguments_are_source_extractable_and_typed():
     from memora.claim_student import add_source_cue_entities
 
     participation = "On Monday, Kai attended the product launch."
-    entities = [_entity(participation, "kai", "person", "Kai")]
+    entities = [
+        _entity(participation, "monday", "person", "Monday"),
+        _entity(participation, "kai", "person", "Kai"),
+    ]
     augmented = add_source_cue_entities(participation, entities)
+    surfaces = {
+        participation[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]]
+        for item in augmented
+    }
+    assert "Monday" not in surfaces
+    assert "Kai" in surfaces
+    assert "product launch" in surfaces
     assert any(
         item["entity_type"] == "event"
         and participation[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]] == "product launch"
@@ -934,6 +944,18 @@ def test_relation_cue_entity_arguments_are_source_extractable_and_typed():
 
     question = "Did Kai attend the product launch?"
     assert add_source_cue_entities(question, []) == []
+
+    passport = "Asha's passport expires in July 2028."
+    predicted = [_entity(passport, "asha", "person", "Asha"),
+                 _entity(passport, "july", "place", "July")]
+    augmented = add_source_cue_entities(passport, predicted)
+    surfaces = {
+        passport[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]]
+        for item in augmented
+    }
+    assert "July" not in surfaces
+    assert "passport" in surfaces
+    assert any(item["entity_type"] == "object" and item["name"] == "passport" for item in augmented)
 
 
 def test_end_to_end_evaluator_runs_local_entity_and_relation_students():
