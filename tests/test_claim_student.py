@@ -907,6 +907,35 @@ def test_end_to_end_evaluator_refuses_test_or_mismatched_training_provenance():
         evaluate_claim_student_end_to_end(mismatched_entity_model, claim_model, validation_content, expected_split="validation")
 
 
+def test_relation_cue_entity_arguments_are_source_extractable_and_typed():
+    from memora.claim_student import add_source_cue_entities
+
+    participation = "On Monday, Kai attended the product launch."
+    entities = [_entity(participation, "kai", "person", "Kai")]
+    augmented = add_source_cue_entities(participation, entities)
+    assert any(
+        item["entity_type"] == "event"
+        and participation[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]] == "product launch"
+        for item in augmented
+    )
+
+    location = "The archive is located beneath the old library."
+    augmented = add_source_cue_entities(location, [])
+    assert any(
+        item["entity_type"] == "facility"
+        and location[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]] == "archive"
+        for item in augmented
+    )
+    assert any(
+        item["entity_type"] == "place"
+        and location[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]] == "old library"
+        for item in augmented
+    )
+
+    question = "Did Kai attend the product launch?"
+    assert add_source_cue_entities(question, []) == []
+
+
 def test_end_to_end_evaluator_runs_local_entity_and_relation_students():
     train_text = "Ada works for Acme Labs."
     train_entities = _entities(
