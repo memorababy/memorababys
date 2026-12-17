@@ -1406,14 +1406,14 @@ def add_source_cue_entities(
         re.IGNORECASE,
     )
     reported_document = re.compile(
-        r"\baccording\s+to\s+(?:the\s+)?(?P<source>[A-Za-z][\\w'’-]*"
-        r"(?:\\s+(?:minutes|records|report|memo|email|letter|document))?)",
+        r"\baccording\s+to\s+(?:the\s+)?(?P<source>[A-Za-z][\w'’-]*"
+        r"(?:\s+(?:minutes|records|report|memo|email|letter|document))?)",
         re.IGNORECASE,
     )
     action_agent_object = re.compile(
-        r"\\bthe\\s+(?P<agent>[A-Za-z][\\w'’-]*)\\s+"
-        r"(?P<verb>approved|appointed|rejected|adopted|endorsed)\\s+"
-        r"the\\s+(?P<object>[A-Za-z][\\w'’-]*)\\b",
+        r"\bthe\s+(?P<agent>[A-Za-z][\w'’-]*)\s+"
+        r"(?P<verb>approved|appointed|rejected|adopted|endorsed)\s+"
+        r"the\s+(?P<object>[A-Za-z][\w'’-]*)\b",
         re.IGNORECASE,
     )
     for sentence_start, sentence_end in _sentence_spans(text):
