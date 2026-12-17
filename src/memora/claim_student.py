@@ -1005,7 +1005,10 @@ def predict_relation_claims(
     attribute_template = model.templates.get(_CUE_TEMPLATE_PREFIX + "attribute")
     if (
         attribute_template is not None
-        and not attribute_template.ambiguous_heads
+        and not any(
+            field in attribute_template.ambiguous_heads
+            for field in ("predicate_id", "object_kind")
+        )
         and attribute_template.fields.get("predicate_id") == "has_attribute"
         and attribute_template.fields.get("object_kind") == "literal"
     ):
