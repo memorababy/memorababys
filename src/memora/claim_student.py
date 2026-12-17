@@ -20,7 +20,7 @@ from memora.extractors import ProviderOutput
 from memora.student import EntityStudentModel, TeacherExample, load_teacher_supervision_jsonl, predict_entity_mentions
 from memora.teacher_dataset import validate_extraction_payload
 
-_ALGORITHM = "source-anchored-structured-relation-templates-v1"
+_ALGORITHM = "source-anchored-structured-cue-relation-v2"
 _MODEL_MAX_BYTES = 10 * 1024 * 1024
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOKEN_RE = re.compile(r"<[^>]+>|\w+|[^\w\s]", re.UNICODE)
@@ -1495,6 +1495,8 @@ def evaluate_claim_student_end_to_end(
         "split": "validation",
         "examples": len(examples),
         "supervision_source": "teacher_generated",
+        "training_examples": len(claim_model.training_example_ids),
+        "training_digest_sha256": claim_model.train_digest_sha256,
         "entity_input": "local_entity_student_predictions",
         "entity_mentions_by_span": metrics(span_tp, span_fp, span_fn),
         "entity_mentions_by_type_and_span": metrics(typed_tp, typed_fp, typed_fn),
@@ -1728,6 +1730,6 @@ class LocalRelationStudentProvider:
         claims, _ = predict_relation_claims(text, entities, self._claim_model)
         return ProviderOutput(
             extractor_name="memora.student.relation",
-            extractor_version="relation-template-v1",
+            extractor_version="relation-cue-v2",
             structured_output={"entities": entities, "claims": claims},
         )
