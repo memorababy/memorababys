@@ -642,7 +642,7 @@ def _cue_training_rows_for_example(example: TeacherExample) -> list[tuple[str, d
         claim = ClaimInput.model_validate(raw_claim)
         if claim.object_entity_ref is None:
             if claim.predicate_id == "has_attribute" and claim.object_value is not None:
-                fields = {field: None for field in _FIELD_NAMES}
+                fields: dict[str, Any] = {field: None for field in _FIELD_NAMES}
                 fields["valid_from"] = dict(empty_temporal)
                 fields["valid_to"] = dict(empty_temporal)
                 fields["predicate_id"] = "has_attribute"
@@ -1126,7 +1126,7 @@ def predict_relation_claims(
                     abstentions["unresolved_temporal_value"] += 1
                     continue
 
-                evidence: dict[str, Any] = {
+                template_evidence: dict[str, Any] = {
                     "start_char": candidate.sentence_start,
                     "end_char": candidate.sentence_end,
                     "quote": candidate.sentence,
@@ -1136,16 +1136,16 @@ def predict_relation_claims(
                     "attributions": attributions,
                 }
                 if time_notes is not None:
-                    evidence["time_notes"] = time_notes
-                claim: dict[str, Any] = {
+                    template_evidence["time_notes"] = time_notes
+                template_claim: dict[str, Any] = {
                     "subject_ref": candidate.subject_ref,
                     "predicate_id": predicate_id,
                     "object_entity_ref": candidate.object_ref,
                     "polarity": polarity,
-                    "evidence": [evidence],
+                    "evidence": [template_evidence],
                 }
-                claim.update(temporal)
-                add_claim(claim)
+                template_claim.update(temporal)
+                add_claim(template_claim)
 
     payload = ExtractionPayload.model_validate({
         "extractor_name": "memora.student.relation",
