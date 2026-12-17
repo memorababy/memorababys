@@ -514,6 +514,86 @@ def test_hypothetical_relation_remains_marked_as_hypothetical():
     assert predicted["evidence"][0]["attributions"] == [{"entity_ref": None, "act": "supposes"}]
 
 
+def test_literal_student_preserves_reported_belief_and_modal_wording():
+    train_text = "Ada likes pears."
+    train_entities = _entities(train_text, ("ada", "person", "Ada", 0))
+    train_claim = _claim(
+        train_text, subject_ref="ada", predicate_id="has_attribute", object_value="likes pears"
+    )
+    validation_text = "Rafi thinks Lila may be training for a marathon."
+    validation_entities = _entities(
+        validation_text,
+        ("rafi", "person", "Rafi", 0),
+        ("lila", "person", "Lila", 0),
+    )
+    validation_claim = _claim(
+        validation_text,
+        subject_ref="lila",
+        predicate_id="has_attribute",
+        object_value="may be training for a marathon",
+        mode="believed",
+        hedged=True,
+        attributions=[
+            {"entity_ref": None, "act": "said"},
+            {"entity_ref": "rafi", "act": "believes"},
+        ],
+    )
+    result, _, _ = _train_and_validation(
+        train_text, train_entities, [train_claim],
+        validation_text, validation_entities, [validation_claim],
+    )
+    predicted = json.loads(result.validation_predictions_jsonl)["extraction"]["claims"][0]
+    assert predicted["object_value"] == "may be training for a marathon"
+    evidence = predicted["evidence"][0]
+    assert evidence["mode"] == "believed"
+    assert evidence["hedged"] is True
+    assert evidence["attributions"] == [
+        {"entity_ref": None, "act": "said"},
+        {"entity_ref": "rafi", "act": "believes"},
+    ]
+
+
+def test_literal_student_preserves_reported_future_modal_and_relative_time():
+    train_text = "Ada likes pears."
+    train_entities = _entities(train_text, ("ada", "person", "Ada", 0))
+    train_claim = _claim(
+        train_text, subject_ref="ada", predicate_id="has_attribute", object_value="likes pears"
+    )
+    validation_text = "Iris said the shipment might arrive tomorrow."
+    validation_entities = _entities(
+        validation_text,
+        ("iris", "person", "Iris", 0),
+        ("shipment", "object", "shipment", 0),
+    )
+    validation_claim = _claim(
+        validation_text,
+        subject_ref="shipment",
+        predicate_id="has_attribute",
+        object_value="might arrive tomorrow",
+        mode="reported",
+        hedged=True,
+        attributions=[
+            {"entity_ref": None, "act": "said"},
+            {"entity_ref": "iris", "act": "said"},
+        ],
+        time_notes={"relative_time": "tomorrow"},
+    )
+    result, _, _ = _train_and_validation(
+        train_text, train_entities, [train_claim],
+        validation_text, validation_entities, [validation_claim],
+    )
+    predicted = json.loads(result.validation_predictions_jsonl)["extraction"]["claims"][0]
+    assert predicted["object_value"] == "might arrive tomorrow"
+    evidence = predicted["evidence"][0]
+    assert evidence["mode"] == "reported"
+    assert evidence["hedged"] is True
+    assert evidence["time_notes"] == {"relative_time": "tomorrow"}
+    assert evidence["attributions"] == [
+        {"entity_ref": None, "act": "said"},
+        {"entity_ref": "iris", "act": "said"},
+    ]
+
+
 def test_question_and_literal_object_are_explicit_abstentions():
     train_text = "Ada likes pears."
     train_entities = _entities(train_text, ("ada", "person", "Ada", 0))
