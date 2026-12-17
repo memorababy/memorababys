@@ -294,9 +294,12 @@ def test_question_and_literal_object_are_explicit_abstentions():
     non_question_text = "Mira likes pears."
     non_question_entities = _entities(non_question_text, ("mira", "person", "Mira", 0))
     model = result.model
-    claims, abstentions = predict_relation_claims(non_question_text, non_question_entities, model)
-    assert claims == []
-    assert abstentions["literal_object_decoder_unavailable"] == 1
+    claims, _ = predict_relation_claims(non_question_text, non_question_entities, model)
+    assert len(claims) == 1
+    assert claims[0]["predicate_id"] == "has_attribute"
+    assert claims[0]["object_value"] == "likes pears"
+    evidence = claims[0]["evidence"][0]
+    assert non_question_text[evidence["start_char"]:evidence["end_char"]] == evidence["quote"]
 
 
 def test_same_name_entities_keep_distinct_local_references_and_unicode_offsets():
@@ -360,7 +363,7 @@ def test_unicode_source_offsets_are_python_character_offsets():
     assert unicode_text[evidence["start_char"]:evidence["end_char"]] == evidence["quote"]
 
 
-def test_ambiguous_mandatory_head_abstains():
+def test_source_polarity_is_used_instead_of_conflicting_teacher_head():
     train_text_a = "Ada works for Acme Labs."
     train_entities_a = _entities(
         train_text_a, ("ada", "person", "Ada", 0), ("acme", "organization", "Acme Labs", 0)
@@ -373,6 +376,7 @@ def test_ambiguous_mandatory_head_abstains():
     train_entities_b = _entities(
         train_text_b, ("mira", "person", "Mira", 0), ("nova", "organization", "Nova Labs", 0)
     )
+    # This deliberately inconsistent teacher label tests source-first polarity handling.
     train_claim_b = _claim(
         train_text_b, subject_ref="mira", predicate_id="works_for",
         object_entity_ref="nova", polarity="negated",
@@ -389,9 +393,9 @@ def test_ambiguous_mandatory_head_abstains():
         "va-1", "g-validation", "validation", validation_text, validation_entities, []
     ))
     model = train_claim_student(train, validation).model
-    claims, abstentions = predict_relation_claims(validation_text, validation_entities, model)
-    assert claims == []
-    assert abstentions["ambiguous_template_head"] >= 1
+    claims, _ = predict_relation_claims(validation_text, validation_entities, model)
+    assert len(claims) == 1
+    assert claims[0]["polarity"] == "affirmed"
 
 
 def test_ambiguous_temporal_head_abstains_without_dropping_relation():
@@ -425,7 +429,8 @@ def test_ambiguous_temporal_head_abstains_without_dropping_relation():
     claims, abstentions = predict_relation_claims(validation_text, validation_entities, model)
     assert len(claims) == 1
     assert claims[0]["predicate_id"] == "lives_in"
-    assert "valid_from" not in claims[0]
+    assert claims[0]["valid_from"] == "2024"
+    assert claims[0]["valid_from_precision"] == "year"
     assert abstentions["unresolved_temporal_value"] == 0
 
 
