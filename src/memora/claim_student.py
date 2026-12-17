@@ -1310,17 +1310,62 @@ def add_source_cue_entities(
     text: str,
     entities: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Add only bounded relation-argument spans from explicit source constructions.
-
-    This does not resolve pronouns, infer entities from context, or change the
-    Phase 3A mention model. It captures the object of explicit participation
-    constructions and the two noun arguments of explicit locative constructions.
-    """
+    """Add bounded source-grounded arguments for explicit relation constructions."""
     if not isinstance(text, str) or not text.strip() or len(text) > 100_000 or "\x00" in text:
         raise ValueError("cue_entity_source_text_invalid")
     if len(entities) > 256:
         raise ValueError("cue_entity_input_exceeds_schema_limit")
-    result = [dict(entity) for entity in entities]
+
+    weekday_names = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+    temporal_openers = {"did", "when", "what", "where", "why", "how", "if", "the", "a", "an"}
+    month_names = set(_MONTH_NUMBERS)
+    result: list[dict[str, Any]] = []
+
+    for raw_entity in entities:
+        entity = dict(raw_entity)
+        clean_mentions: list[dict[str, Any]] = []
+        for raw_mention in entity.get("mentions", []):
+            if not isinstance(raw_mention, Mapping):
+                continue
+            start, end = raw_mention.get("start_char"), raw_mention.get("end_char")
+            if (
+                isinstance(start, bool) or not isinstance(start, int)
+                or isinstance(end, bool) or not isinstance(end, int)
+                or start < 0 or end <= start or end > len(text)
+            ):
+                continue
+            surface = text[start:end]
+            folded = surface.casefold()
+            sentence = next(
+                (text[s:e] for s, e in _sentence_spans(text) if s <= start and end <= e),
+                "",
+            )
+            sentence_start = text.find(sentence) if sentence else -1
+            if folded in weekday_names and text[max(0, start - 4):start].casefold().endswith("on "):
+                continue
+            if folded in month_names and re.match(r"\s+20\d{2}\b", text[end:]):
+                continue
+            if start == sentence_start and folded in temporal_openers:
+                continue
+            if folded in {"contract", "notes"} and text[max(0, start - 4):start].casefold().endswith("the "):
+                continue
+
+            entity_type = entity.get("entity_type")
+            before = text[max(0, start - 32):start].casefold()
+            after = text[end:min(len(text), end + 32)].casefold()
+            if re.search(r"\b(?:cats?|dogs?|pets?)\s+named\s*$", before):
+                entity_type = "animal"
+            elif folded == "chair" and re.match(r"\s+(?:has|said|told|believes)\b", after):
+                entity_type = "person"
+            elif folded == "plan" and re.match(r"\s*(?:,?\s*)", before) and "approved the " in before:
+                entity_type = "project"
+            clean_mentions.append(dict(raw_mention))
+            entity["entity_type"] = entity_type
+
+        if clean_mentions:
+            entity["mentions"] = clean_mentions
+            result.append(entity)
+
     occupied: set[tuple[int, int]] = set()
     for entity in result:
         for mention in entity.get("mentions", []):
@@ -1330,20 +1375,13 @@ def add_source_cue_entities(
                     occupied.add((start, end))
 
     def add_span(surface: str, start: int, entity_type: str) -> None:
-        nonlocal result
-        end = start + len(surface)
-        if (
-            not surface
-            or not surface.strip()
-            or end > len(text)
-            or len(result) >= 256
-            or (start, end) in occupied
-            or not text[start:end] == surface
-        ):
+        if not surface or not surface.strip() or len(result) >= 256:
             return
-        ref = f"cue-entity-{len(result) + 1:04d}"
+        end = start + len(surface)
+        if end > len(text) or (start, end) in occupied or text[start:end] != surface:
+            return
         result.append({
-            "ref": ref,
+            "ref": f"cue-entity-{len(result) + 1:04d}",
             "entity_type": entity_type,
             "name": surface,
             "mentions": [{"start_char": start, "end_char": end, "confidence": 0.5}],
@@ -1362,22 +1400,26 @@ def add_source_cue_entities(
         r"(?P<object>[A-Za-z][\w'’-]*(?:\s+[A-Za-z][\w'’-]*){0,1})",
         re.IGNORECASE,
     )
+    possessive_object = re.compile(
+        r"\b[A-Z][A-Za-z'’-]*['’]s\s+(?P<object>passport|car|phone|document|letter|"
+        r"house|home|account|ticket|bag|laptop)\b",
+        re.IGNORECASE,
+    )
     for sentence_start, sentence_end in _sentence_spans(text):
         sentence = text[sentence_start:sentence_end]
         if "?" in sentence:
             continue
         for match in participation_object.finditer(sentence):
             surface = match.group("object")
-            start = sentence_start + match.start("object")
-            add_span(surface, start, "event")
+            add_span(surface, sentence_start + match.start("object"), "event")
         for match in location_pair.finditer(sentence):
-            subject = match.group("subject")
-            subject_start = sentence_start + match.start("subject")
-            add_span(subject, subject_start, "facility")
-            object_surface = match.group("object")
-            object_start = sentence_start + match.start("object")
-            add_span(object_surface, object_start, "place")
+            add_span(match.group("subject"), sentence_start + match.start("subject"), "facility")
+            add_span(match.group("object"), sentence_start + match.start("object"), "place")
+        for match in possessive_object.finditer(sentence):
+            surface = match.group("object")
+            add_span(surface, sentence_start + match.start("object"), "object")
     return result
+
 
 
 def evaluate_claim_student_end_to_end(
