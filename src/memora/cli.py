@@ -692,7 +692,7 @@ def main() -> int:
             )
             _publish_student_outputs({
                 args.predictions: predictions,
-                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\\n",
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\n",
             })
             print(json.dumps({
                 "status": "ok",
