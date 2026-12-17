@@ -1306,6 +1306,227 @@ def evaluate_claim_student(
 
 
 
+def evaluate_claim_student_end_to_end(
+    entity_model: EntityStudentModel,
+    claim_model: ClaimStudentModel,
+    dataset_content: str,
+    *,
+    expected_split: str,
+) -> tuple[dict[str, Any], str]:
+    """Evaluate the actual local provider pipeline on validation only.
+
+    Entity refs are aligned to teacher refs only for scoring, using unique exact
+    source spans. The serialized predictions retain the student's own local refs.
+    """
+    if expected_split != "validation":
+        raise ValueError("claim_student_end_to_end_evaluation_validation_only")
+    if (
+        entity_model.train_digest_sha256 != claim_model.train_digest_sha256
+        or set(entity_model.training_example_ids) != set(claim_model.training_example_ids)
+    ):
+        raise ValueError("end_to_end_student_training_provenance_mismatch")
+
+    examples = load_teacher_supervision_jsonl(dataset_content, expected_split="validation")
+    train_ids = set(claim_model.training_example_ids)
+    if train_ids & {example.example_id for example in examples}:
+        raise ValueError("end_to_end_student_example_leakage_train_validation")
+
+    span_tp = span_fp = span_fn = typed_tp = typed_fp = typed_fn = 0
+    entity_tp = entity_fp = entity_fn = 0
+    literal_tp = literal_fp = literal_fn = 0
+    literal_core_tp = literal_core_fp = literal_core_fn = 0
+    literal_value_exact_matches = 0
+    source_quote_checks = 0
+    predicted_claim_total = 0
+    alignment_total = alignment_matched = 0
+    abstention_totals: dict[str, int] = defaultdict(int)
+    predictions: list[str] = []
+
+    def metrics(tp: int, fp: int, fn: int) -> dict[str, Any]:
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        return {
+            "true_positive": tp,
+            "false_positive": fp,
+            "false_negative": fn,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+        }
+
+    for example in examples:
+        text = example.input_text
+        teacher_entities = example.target["entities"]
+        predicted_entities = predict_entity_mentions(text, entity_model)
+        predicted_claims, abstentions = predict_relation_claims(text, predicted_entities, claim_model)
+        predicted_claim_total += len(predicted_claims)
+        for key, count in abstentions.items():
+            abstention_totals[key] += count
+
+        gold_spans = {
+            (mention["start_char"], mention["end_char"])
+            for entity in teacher_entities for mention in entity["mentions"]
+        }
+        predicted_spans = {
+            (mention["start_char"], mention["end_char"])
+            for entity in predicted_entities for mention in entity["mentions"]
+        }
+        gold_typed = {
+            (entity["entity_type"], mention["start_char"], mention["end_char"])
+            for entity in teacher_entities for mention in entity["mentions"]
+        }
+        predicted_typed = {
+            (entity["entity_type"], mention["start_char"], mention["end_char"])
+            for entity in predicted_entities for mention in entity["mentions"]
+        }
+        span_tp += len(gold_spans & predicted_spans)
+        span_fp += len(predicted_spans - gold_spans)
+        span_fn += len(gold_spans - predicted_spans)
+        typed_tp += len(gold_typed & predicted_typed)
+        typed_fp += len(predicted_typed - gold_typed)
+        typed_fn += len(gold_typed - predicted_typed)
+
+        gold_refs_by_span: dict[tuple[int, int], list[str]] = defaultdict(list)
+        for entity in teacher_entities:
+            for mention in entity["mentions"]:
+                gold_refs_by_span[(mention["start_char"], mention["end_char"])].append(entity["ref"])
+
+        predicted_ref_map: dict[str, str] = {}
+        for entity in predicted_entities:
+            span_refs: set[str] = set()
+            ambiguous_span = False
+            for mention in entity["mentions"]:
+                refs = gold_refs_by_span.get((mention["start_char"], mention["end_char"]), [])
+                if len(refs) != 1:
+                    ambiguous_span = True
+                    break
+                span_refs.add(refs[0])
+            alignment_total += 1
+            if not ambiguous_span and len(span_refs) == 1:
+                predicted_ref_map[entity["ref"]] = next(iter(span_refs))
+                alignment_matched += 1
+
+        aligned_claims: list[dict[str, Any]] = []
+        for claim in predicted_claims:
+            aligned = dict(claim)
+            subject_ref = claim.get("subject_ref")
+            if isinstance(subject_ref, str):
+                aligned["subject_ref"] = predicted_ref_map.get(subject_ref, f"unmatched:{subject_ref}")
+            object_ref = claim.get("object_entity_ref")
+            if isinstance(object_ref, str):
+                aligned["object_entity_ref"] = predicted_ref_map.get(object_ref, f"unmatched:{object_ref}")
+            evidence_rows = claim.get("evidence", [])
+            aligned_evidence: list[dict[str, Any]] = []
+            if isinstance(evidence_rows, list):
+                for evidence in evidence_rows:
+                    if not isinstance(evidence, Mapping):
+                        continue
+                    aligned_item = dict(evidence)
+                    attributions = evidence.get("attributions", [])
+                    if isinstance(attributions, list):
+                        aligned_attributions: list[dict[str, Any]] = []
+                        for attribution in attributions:
+                            if not isinstance(attribution, Mapping):
+                                continue
+                            aligned_attribution = dict(attribution)
+                            ref = attribution.get("entity_ref")
+                            if isinstance(ref, str):
+                                aligned_attribution["entity_ref"] = predicted_ref_map.get(
+                                    ref, f"unmatched:{ref}"
+                                )
+                            aligned_attributions.append(aligned_attribution)
+                        aligned_item["attributions"] = aligned_attributions
+                    aligned_evidence.append(aligned_item)
+            aligned["evidence"] = aligned_evidence
+            aligned_claims.append(aligned)
+
+        gold_entity = [
+            claim for claim in example.target["claims"]
+            if claim.get("object_entity_ref") is not None
+            and claim.get("predicate_id") in _PREDICATE_OBJECT_KINDS
+            and _PREDICATE_OBJECT_KINDS[str(claim.get("predicate_id"))] == "entity"
+        ]
+        gold_literal = [
+            claim for claim in example.target["claims"]
+            if claim.get("object_entity_ref") is None
+            and claim.get("object_value") is not None
+            and claim.get("predicate_id") == "has_attribute"
+        ]
+        aligned_entity = [claim for claim in aligned_claims if claim.get("object_entity_ref") is not None]
+        aligned_literal = [claim for claim in aligned_claims if claim.get("object_entity_ref") is None]
+
+        gold_entity_signatures = {_claim_signature(claim) for claim in gold_entity}
+        predicted_entity_signatures = {_claim_signature(claim) for claim in aligned_entity}
+        entity_tp += len(gold_entity_signatures & predicted_entity_signatures)
+        entity_fp += len(predicted_entity_signatures - gold_entity_signatures)
+        entity_fn += len(gold_entity_signatures - predicted_entity_signatures)
+
+        gold_literal_signatures = {_claim_signature(claim) for claim in gold_literal}
+        predicted_literal_signatures = {_claim_signature(claim) for claim in aligned_literal}
+        literal_tp += len(gold_literal_signatures & predicted_literal_signatures)
+        literal_fp += len(predicted_literal_signatures - gold_literal_signatures)
+        literal_fn += len(gold_literal_signatures - predicted_literal_signatures)
+
+        gold_literal_core = {
+            _claim_signature(claim, include_literal_value=False): claim for claim in gold_literal
+        }
+        predicted_literal_core = {
+            _claim_signature(claim, include_literal_value=False): claim for claim in aligned_literal
+        }
+        literal_core_tp += len(gold_literal_core.keys() & predicted_literal_core.keys())
+        literal_core_fp += len(predicted_literal_core.keys() - gold_literal_core.keys())
+        literal_core_fn += len(gold_literal_core.keys() - predicted_literal_core.keys())
+        for core in gold_literal_core.keys() & predicted_literal_core.keys():
+            if gold_literal_core[core].get("object_value") == predicted_literal_core[core].get("object_value"):
+                literal_value_exact_matches += 1
+
+        for claim in predicted_claims:
+            evidence = claim["evidence"][0]
+            source_quote_checks += int(
+                text[evidence["start_char"]:evidence["end_char"]] == evidence["quote"]
+            )
+        predictions.append(json.dumps({
+            "example_id": example.example_id,
+            "extraction": {"entities": predicted_entities, "claims": predicted_claims},
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False))
+
+    report = {
+        "split": "validation",
+        "examples": len(examples),
+        "supervision_source": "teacher_generated",
+        "entity_input": "local_entity_student_predictions",
+        "entity_mentions_by_span": metrics(span_tp, span_fp, span_fn),
+        "entity_mentions_by_type_and_span": metrics(typed_tp, typed_fp, typed_fn),
+        "entity_reference_alignment": {
+            "method": "unique_exact_source_span",
+            "predicted_entities": alignment_total,
+            "uniquely_aligned_entities": alignment_matched,
+            "unaligned_entities": alignment_total - alignment_matched,
+        },
+        "gold_entity_object_claims": entity_tp + entity_fn,
+        "predicted_entity_object_claims": entity_tp + entity_fp,
+        "entity_object_claim_structure": metrics(entity_tp, entity_fp, entity_fn),
+        "gold_literal_object_claims": literal_tp + literal_fn,
+        "predicted_literal_object_claims": literal_tp + literal_fp,
+        "literal_claim_structure": metrics(literal_tp, literal_fp, literal_fn),
+        "literal_claim_core": metrics(literal_core_tp, literal_core_fp, literal_core_fn),
+        "literal_object_value_exact_matches": literal_value_exact_matches,
+        "predicted_claims": predicted_claim_total,
+        "source_quote_exact_match_checks": source_quote_checks,
+        "abstentions": dict(sorted(abstention_totals.items())),
+        "interpretation": (
+            "End-to-end local student agreement on the teacher-generated validation split. "
+            "Entities are predicted by the Phase 3A student; Phase 3B relation/literal claims "
+            "are predicted only from those entity spans. Teacher entity refs are used only "
+            "for scoring, and only when a predicted entity mention has a unique exact-span "
+            "match. Unaligned predicted refs count as claim errors, not as gold matches. "
+            "All scores are GPT-teacher agreement, not human-gold accuracy."
+        ),
+    }
+    return report, "\n".join(predictions) + "\n"
+
+
 def train_claim_student(
     train_content: str,
     validation_content: str,
