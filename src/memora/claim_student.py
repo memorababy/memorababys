@@ -80,10 +80,11 @@ _CUE_OBJECT_TYPES: dict[str, set[str] | None] = {
 }
 _LITERAL_HEAD_RE = re.compile(
     r"^\s*(?P<negative_aux>(?:(?:has|have|does|do|did|is|are|was|were)\s+(?:not|never)\s+|no\s+longer\s+))?"
+    r"(?P<modal>(?:may|might|could|would|will|probably|possibly|likely)\s+)?"
     r"(?P<verb>has|have|own(?:s|ed)?|like(?:s|d)?|visit(?:s|ed)?|move(?:s|d)?|"
     r"train(?:s|ed|ing)?|speak(?:s|ing)?|resign(?:s|ed)?|appoint(?:s|ed)?|"
     r"co-?found(?:s|ed)?|approv(?:e|es|ed)|confirm(?:s|ed)?|expir(?:e|es|ed)|"
-    r"join(?:s|ed|ing)|be|is|are|was|were)\b",
+    r"arriv(?:e|es|ed|ing)|join(?:s|ed|ing)|be|is|are|was|were)\b",
     re.IGNORECASE,
 )
 _AMBIGUOUS_SUBJECT_PRONOUN_RE = re.compile(r"\b(?:she|he|they|her|him|their)\b", re.IGNORECASE)
@@ -560,7 +561,7 @@ def _literal_value_for_subject(
     match = _LITERAL_HEAD_RE.match(tail)
     if match is None:
         return None
-    value_start = match.start("verb")
+    value_start = match.start("modal") if match.group("modal") else match.start("verb")
     value = tail[value_start:].strip().rstrip(" .!?;,:")
     if not value or len(value) > 4_096:
         return None
