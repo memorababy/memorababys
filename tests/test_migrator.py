@@ -16,8 +16,8 @@ def test_migration_checksums_are_recorded_and_repeatable():
             "SELECT version, name, checksum_sha256 FROM schema_migrations ORDER BY version"
         ).fetchall()
 
-        assert len(applied) == 5
-        assert len(rows) == 5
+        assert len(applied) == 6
+        assert len(rows) == 6
         assert all(len(row[2]) == 64 for row in rows)
         assert apply_migrations(connection) == []
     finally:

@@ -9,17 +9,18 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from memora.config import Settings
+from memora.semantic import semantic_candidates
 
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _RRF_K = 60
-_MAX_QUERY_CHARS = 2_000
-_MAX_QUERY_TERMS = 16
+_MAX_QUERY_CHARS = 100_000
+_MAX_QUERY_TERMS = 64
 _MAX_TERM_CHARS = 64
 _MAX_EXPANDED_ENTITIES = 100
 _MAX_EXPANDED_CLAIMS = 200
@@ -130,7 +131,7 @@ class RetrievalResult:
 
 def _fts_expression(query: str) -> tuple[str, tuple[str, ...]]:
     if not isinstance(query, str) or len(query) > _MAX_QUERY_CHARS:
-        raise ValueError("query must be a string of at most 2000 characters")
+        raise ValueError(f"query must be a string of at most {_MAX_QUERY_CHARS} characters")
     tokens: list[str] = []
     seen: set[str] = set()
     for raw in _TOKEN_RE.findall(query):
@@ -141,10 +142,7 @@ def _fts_expression(query: str) -> tuple[str, tuple[str, ...]]:
         tokens.append(token)
         if len(tokens) >= _MAX_QUERY_TERMS:
             break
-    if not tokens:
-        raise ValueError("query must contain at least one searchable word")
-    # All tokens are extracted from Unicode word characters. Quoting each token
-    # makes FTS operators and punctuation in the original query inert.
+    # Empty lexical queries are allowed when a semantic vector channel is supplied.
     expression = " OR ".join(f'"{token}"' for token in tokens)
     return expression, tuple(tokens)
 
@@ -296,15 +294,27 @@ def _expand_claim_links(
     claim_id: str,
 ) -> tuple[tuple[str, ...], bool]:
     rows = connection.execute(
-        """SELECT CASE WHEN link.from_claim_id = ? THEN link.to_claim_id ELSE link.from_claim_id END AS other_id
-           FROM claim_links link
-           JOIN claims from_claim ON from_claim.id = link.from_claim_id
-           JOIN claims to_claim ON to_claim.id = link.to_claim_id
-           WHERE (link.from_claim_id = ? OR link.to_claim_id = ?)
-             AND from_claim.namespace = ? AND to_claim.namespace = ?
-           ORDER BY link.created_at DESC, link.id DESC
+        """SELECT other_id FROM (
+               SELECT CASE WHEN link.from_claim_id = ? THEN link.to_claim_id ELSE link.from_claim_id END AS other_id,
+                      link.created_at AS created_at, link.id AS id
+               FROM claim_links link
+               JOIN claims from_claim ON from_claim.id = link.from_claim_id
+               JOIN claims to_claim ON to_claim.id = link.to_claim_id
+               WHERE (link.from_claim_id = ? OR link.to_claim_id = ?)
+                 AND from_claim.namespace = ? AND to_claim.namespace = ?
+               UNION ALL
+               SELECT CASE WHEN association.claim_a = ? THEN association.claim_b ELSE association.claim_a END AS other_id,
+                      association.created_at AS created_at, association.id AS id
+               FROM memory_associations association
+               WHERE (association.claim_a = ? OR association.claim_b = ?)
+                 AND association.namespace = ?
+           )
+           ORDER BY created_at DESC, id DESC
            LIMIT ?""",
-        (claim_id, claim_id, claim_id, settings.namespace, settings.namespace, _MAX_LINKS_PER_CLAIM + 1),
+        (
+            claim_id, claim_id, claim_id, settings.namespace, settings.namespace,
+            claim_id, claim_id, claim_id, settings.namespace, _MAX_LINKS_PER_CLAIM + 1,
+        ),
     ).fetchall()
     return (
         tuple(str(row["other_id"]) for row in rows[:_MAX_LINKS_PER_CLAIM]),
@@ -534,19 +544,36 @@ def retrieve_text(
     max_hops: int = 1,
     occurred_after: datetime | None = None,
     occurred_before: datetime | None = None,
+    query_embedding: Sequence[float] | None = None,
+    query_embeddings: Sequence[Sequence[float]] | None = None,
+    embedding_model_id: str | None = None,
 ) -> RetrievalResult:
     """Search text, claims and entity names; expand only explicitly stored graph links.
 
-    FTS5 provides lexical search, not semantic similarity. Query tokens are safely
-    converted into quoted FTS terms. Graph expansion is bounded to two hops and
-    every lookup remains inside the active namespace.
+    FTS5, optional model-versioned semantic vectors, and explicit graph links are
+    fused deterministically. Semantic lookup uses bounded locality-sensitive hash
+    candidates followed by exact cosine reranking; graph expansion is capped at two hops.
     """
     settings.validate()
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
         raise ValueError("limit must be an integer between 1 and 50")
     if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 0 <= max_hops <= 2:
         raise ValueError("max_hops must be an integer between 0 and 2")
+    if query_embedding is not None and query_embeddings is not None:
+        raise ValueError("provide query_embedding or query_embeddings, not both")
+    vectors: Sequence[Sequence[float]] | None = query_embeddings
+    if query_embedding is not None:
+        vectors = (query_embedding,)
+    if (vectors is None) != (embedding_model_id is None):
+        raise ValueError("query embeddings and embedding_model_id must be provided together")
+    if vectors is not None and (not vectors or len(vectors) > 8):
+        raise ValueError("query_embeddings must contain between 1 and 8 vectors")
+    if not _TOKEN_RE.findall(query) and vectors is None:
+        raise ValueError("query must contain searchable words unless semantic embeddings are supplied")
     fts_expression, query_tokens = _fts_expression(query)
+    if not fts_expression:
+        # Valid no-op lexical expression for semantic-only punctuation/emoji queries.
+        fts_expression = '"__memora_semantic_only__"'
     after, before = _time_bounds(occurred_after, occurred_before)
     candidate_limit = min(_MAX_DIRECT_CANDIDATES, max(20, limit * 4))
     episode_time_clause, episode_time_params = _episode_time_clause(after, before)
@@ -618,6 +645,73 @@ def retrieve_text(
                 )
             )
 
+    semantic_candidates_truncated = False
+    semantic_segment_candidates: list[tuple[str, float]] = []
+    semantic_claim_candidates: list[tuple[str, float]] = []
+    semantic_segment_scores: dict[str, float] = {}
+    semantic_claim_scores: dict[str, float] = {}
+    if vectors is not None and embedding_model_id is not None:
+        per_query_limit = min(200, max(40, limit * 4))
+        for vector in vectors:
+            segment_candidates, claim_candidates, was_truncated = semantic_candidates(
+                connection,
+                namespace=settings.namespace,
+                model_id=embedding_model_id,
+                query_vector=vector,
+                candidate_limit=per_query_limit,
+            )
+            semantic_candidates_truncated = semantic_candidates_truncated or was_truncated
+            for item_id, similarity in segment_candidates:
+                semantic_segment_scores[item_id] = max(semantic_segment_scores.get(item_id, -1.0), similarity)
+            for item_id, similarity in claim_candidates:
+                semantic_claim_scores[item_id] = max(semantic_claim_scores.get(item_id, -1.0), similarity)
+
+        semantic_segment_candidates = sorted(
+            semantic_segment_scores.items(), key=lambda item: (-item[1], item[0])
+        )[:_MAX_DIRECT_CANDIDATES]
+        semantic_claim_candidates = sorted(
+            semantic_claim_scores.items(), key=lambda item: (-item[1], item[0])
+        )[:_MAX_DIRECT_CANDIDATES]
+        if len(semantic_segment_scores) > _MAX_DIRECT_CANDIDATES or len(semantic_claim_scores) > _MAX_DIRECT_CANDIDATES:
+            semantic_candidates_truncated = True
+
+        segment_ids = tuple(segment_id for segment_id, _ in semantic_segment_candidates)
+        if segment_ids:
+            placeholders, ids = _placeholders(segment_ids)
+            semantic_rows = connection.execute(
+                f"""SELECT s.id, s.episode_id, s.idx, s.start_char, s.end_char, s.text
+                    FROM segments s
+                    JOIN episodes ep ON ep.id = s.episode_id
+                    WHERE s.id IN ({placeholders})
+                      AND ep.namespace = ? AND ep.content IS NOT NULL AND ep.redaction_id IS NULL""",
+                (*ids, settings.namespace),
+            ).fetchall()
+            by_segment_id = {str(row["id"]): row for row in semantic_rows}
+            semantic_rank = 0
+            for segment_id, _similarity in semantic_segment_candidates:
+                row = by_segment_id.get(segment_id)
+                if row is None:
+                    continue
+                semantic_rank += 1
+                episode_id = str(row["episode_id"])
+                score = _rrf(semantic_rank)
+                _add_candidate(
+                    episode_scores, episode_channels, episode_hops,
+                    episode_id, score, "segments_semantic", 0,
+                )
+                matched = episode_segments.setdefault(episode_id, [])
+                if len(matched) < _MAX_SEGMENTS_PER_EPISODE and not any(
+                    segment.index == int(row["idx"]) for segment in matched
+                ):
+                    matched.append(
+                        SegmentMatch(
+                            index=int(row["idx"]),
+                            start_char=int(row["start_char"]),
+                            end_char=int(row["end_char"]),
+                            text=str(row["text"]),
+                        )
+                    )
+
     # Channel 2: claims rendered from their structured subject/predicate/object.
     direct_claim_rows = connection.execute(
         """SELECT f.claim_id
@@ -640,6 +734,14 @@ def retrieve_text(
             continue
         direct_claim_ids.append(claim_id)
         _add_candidate(claim_scores, claim_channels, claim_hops, claim_id, _rrf(rank), "claims_fts", 0)
+
+    for rank, (claim_id, _similarity) in enumerate(semantic_claim_candidates, start=1):
+        if claim_id not in claim_scores:
+            direct_claim_ids.append(claim_id)
+        _add_candidate(
+            claim_scores, claim_channels, claim_hops,
+            claim_id, _rrf(rank), "claims_semantic", 0,
+        )
 
     # Channel 3: entity names and aliases, maintained by migration triggers.
     name_rows = connection.execute(
@@ -709,6 +811,7 @@ def retrieve_text(
     visited_claims = set(frontier_claims)
     expansion_truncated = (
         episode_candidates_truncated
+        or semantic_candidates_truncated
         or direct_claims_truncated
         or direct_entity_names_truncated
         or mention_seeds_truncated

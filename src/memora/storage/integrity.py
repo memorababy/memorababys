@@ -215,6 +215,31 @@ def check_database(connection: sqlite3.Connection) -> IntegrityReport:
                  (newer.subject_id <> older.subject_id OR newer.predicate_id <> older.predicate_id)
                LIMIT 1""",
         ),
+        (
+            "memory_association_namespace_mismatch",
+            """SELECT a.id FROM memory_associations a
+               JOIN claims left_claim ON left_claim.id = a.claim_a
+               JOIN claims right_claim ON right_claim.id = a.claim_b
+               WHERE a.namespace <> left_claim.namespace OR a.namespace <> right_claim.namespace
+               LIMIT 1""",
+        ),
+        (
+            "memory_embedding_namespace_mismatch",
+            """SELECT e.id FROM memory_embeddings e
+               LEFT JOIN segments s ON s.id = e.segment_id
+               LEFT JOIN episodes segment_episode ON segment_episode.id = s.episode_id
+               LEFT JOIN claims c ON c.id = e.claim_id
+               WHERE (e.segment_id IS NOT NULL AND
+                        (segment_episode.namespace <> e.namespace OR segment_episode.content IS NULL))
+                  OR (e.claim_id IS NOT NULL AND c.namespace <> e.namespace)
+               LIMIT 1""",
+        ),
+        (
+            "memory_embedding_bucket_count",
+            """SELECT e.id FROM memory_embeddings e
+               LEFT JOIN memory_embedding_buckets b ON b.embedding_id = e.id
+               GROUP BY e.id HAVING COUNT(b.embedding_id) <> 8 LIMIT 1""",
+        ),
     )
     for code, sql in checks:
         if connection.execute(sql).fetchone() is not None:

@@ -9,7 +9,7 @@ MEMORA is a standalone memory component for other AI systems. The intended exter
 - `INGEST`: preserve an incoming item and, when an extractor is available, store the claims it supplies with evidence and provenance.
 - `RETRIEVE`: return relevant episodes and connected claims with source context, attribution, time and uncertainty.
 
-The long-term goal is independent extraction from arbitrary text. The current release provides the storage, retrieval, validation and provider-integration foundation. It does not bundle or train a student model, and it does not pretend that structured proposals are model-independent facts.
+The long-term goal is independent extraction from arbitrary text. The current release provides the storage, retrieval, validation and provider-integration foundation plus experimental CPU-only student baselines for entity spans (Phase 3A) and source-template relations (Phase 3B). These are feasibility baselines, not production extractors. Structured proposals remain provenance-bound and are not treated as model-independent facts.
 
 ## Core memory records
 
@@ -21,7 +21,8 @@ The long-term goal is independent extraction from arbitrary text. The current re
 - **Mention:** a span in an episode that names an entity.
 - **Claim:** a structured statement about a subject, predicate and object, with polarity and validity time.
 - **Evidence:** the exact source span supporting a claim, with extractor, attribution and assertion mode.
-- **Links:** explicit history or derivation connections between claims, plus explicit identity and origin decisions.
+- **Links:** explicit history/derivation connections, deterministic contextual claim associations, identity decisions and origin decisions.
+- **Embeddings:** optional model-versioned vectors attached to segments and claims. They are derived data and cascade with their source records.
 
 ## Non-negotiable rules
 
@@ -41,9 +42,11 @@ The long-term goal is independent extraction from arbitrary text. The current re
 - Python 3.11+ and SQLite 3.37+ with FTS5.
 - One database file with namespace isolation.
 - Standard-library `sqlite3`, WAL mode, private database/sidecar paths, and numbered SQL migrations whose applied SQL is SHA-256 checked for drift.
-- SQLite full-text search over segments, claim renderings and entity aliases. Search channels are fused with deterministic Reciprocal Rank Fusion; graph expansion follows only explicit `same_as`, `derived_from` and `supersedes` links, with a hard depth/candidate limit.
-- The lexical retriever is not semantic search. Neural embeddings and extraction adapters remain replaceable and deferred.
-- Embeddings and neural adapters are deferred until benchmarks demonstrate a need.
+- SQLite full-text search over segments, claim renderings and entity aliases. Search channels are fused with deterministic Reciprocal Rank Fusion.
+- Optional semantic search uses a quantized 384-dimensional MiniLM ONNX encoder, eight indexed random-projection buckets per vector, neighbor-bucket probing and cosine reranking of bounded candidates.
+- Paragraph queries are split into at most eight sentence/quote fragments and embedded independently before candidates are combined.
+- Typed associations connect claims sharing resolved entity IDs. They are contextual edges, not identity merges.
+- Semantic vectors are replaceable derived data; SQLite remains the source of truth. Lexical retrieval works without the model.
 - SQLite is embedded in the MEMORA process; there is no separate database service.
 - The HTTP API rejects bodies larger than 5 MiB, counts streamed bodies, and bounds concurrent request buffering. Provider inference uses separate bounded capacity and does not hold a database connection while a provider waits or runs.
 
@@ -53,12 +56,19 @@ The foundation milestones below are implemented in `main` and covered by the Pyt
 
 - Storage, migrations, startup checks, text ingestion, idempotency and provenance.
 - Structured claim/evidence validation, exact offsets, attribution, temporal precision and interval ordering.
-- Lexical retrieval, bounded explicit graph expansion, evidence return and occurrence-time filters.
+- Hybrid lexical retrieval, optional semantic retrieval, typed association expansion, evidence return and occurrence-time filters.
+- Combined `BC` operation persists the new paragraph first, then retrieves related memories from the updated state, with optional extraction and bounded semantic indexing.
 - Two-person redaction planning/approval, SQLite secure deletion, WAL truncation finalization, and hash-chained ledger replay for backups.
 - Verified no-clobber backups/restores, retention pruning, strict API authentication, request-size/concurrency limits, and provider-neutral extraction adapters.
 - Signed teacher review, accepted-only train/validation/test export, leakage checks and student-evaluation metrics.
 
-Training remains deliberately unstarted: the seed corpus has 50 synthetic proposals (30 train, 10 validation, 10 test), all pending human review; there are zero accepted labels, no selected embedding model, and no student weights. The next model-stage gate is human review of the proposed corpus. No training command should run before that review and signed acceptance.
+The GPT teacher prompt/import workflow is implemented. The prompt builder supports bounded `--offset` pagination and skips tasks already imported by the same teacher version, allowing a cumulative import. Five GPT-6 candidate batches in `training/teacher_runs/batch-001/` through `batch-005/` cover all 50 synthetic records (30 train, 10 validation, 10 test). The sequential import script and integration tests verify exact manifest/task binding, source hashes and evidence spans, and that imports preserve all 50 records as `proposed`. The `teacher-data-export-candidates` command exports only imported GPT-6 targets with `supervision_source=teacher_generated` and explicit teacher identity/version. This is a separate distillation-data lane, not human-signed gold data; validation scores measure teacher agreement rather than objective factual accuracy. The teacher prompt/import path does not call a remote model API. CI builds the five-batch dataset, exports all three teacher splits and publishes `gpt6-teacher-distillation-data`. Separate CI jobs train the Phase 3A entity student and Phase 3B cue/template relation/claim student on the 30 train rows; Phase 3B evaluates both relation-isolated and end-to-end Phase 3A+3B predictions on the 10 validation rows. Neither job reads the 10-record test export.
+
+Phase 3A now provides a CPU-only averaged-perceptron entity-span student (`src/memora/student.py`) and a local `ExtractionProvider` adapter. It trains on the 30 GPT-6 train exports, reports exact-span and typed-span agreement on the 10 validation exports, and leaves the 10 test examples untouched. The model emits entities only and abstains on claims, predicates, attribution, polarity, evidence and time. Training validates source hashes and teacher provenance and rejects train/validation group leakage. The CI job publishes the model and validation report as `gpt6-entity-student-phase3a`. These numbers describe teacher agreement only; there are still zero human-signed accepted labels and no independently verified ground truth. Phase 3B now adds a separate conservative relation/claim baseline, described below; it does not replace the Phase 3A fallback.
+
+Phase 3B adds a source-anchored relation/claim student in `src/memora/claim_student.py`. It combines train-derived cue-family heads for registered entity-object predicates with an exact normalized-template fallback. It also uses bounded source-cue mention proposals for explicit participation objects, locative arguments, possessive objects and reported document/agent roles; it does not resolve pronouns or merge same-name entities. Literal `has_attribute` values are source-extractive and preserve modal wording and negation. Predicate/object kind, assertion mode, polarity, hedging, attribution roles and temporal fields remain separate decisions. Conflicting mandatory heads suppress a claim; ambiguous time heads suppress only uncertain time. Exact quote spans are checked against the original source before storage. Questions and ambiguous pronouns abstain rather than being resolved by guesswork.
+
+Phase 3B evaluation is validation-only and reports both relation-isolated metrics (teacher entity spans supplied only to isolate the relation heads) and end-to-end local-provider metrics (Phase 3A entity predictions followed by Phase 3B). For end-to-end scoring, teacher refs are used only after prediction and only align through unique exact source-span matches; unmatched refs count as errors. The test export is not loaded by the trainer, evaluator or Phase 3B CI. On the 10 teacher-generated validation examples, end-to-end entity mention span F1 is 1.00 (23 TP, 0 FP, 0 FN), typed-span F1 is 0.9565 (22 TP, 1 FP, 1 FN), entity-object relation F1 is 1.00 (2 TP, 0 FP, 0 FN), literal claim-core F1 is 1.00 (4 TP, 0 FP, 0 FN), and literal full-value structure F1 is 0.75 (3 TP, 1 FP, 1 FN). Exact literal text matched 3 of 4 because the student preserves source wording rather than resolving one pronoun paraphrase. All six emitted claims passed exact source-quote checks; three ambiguous-pronoun and two question examples abstained. The fixed extraction-confidence field remains uncalibrated. `LocalRelationStudentProvider` is explicit opt-in and not selected by the default API; the Phase 3A fallback and configured DeepSeek path remain unchanged. All 50 annotations are unsigned GPT-generated proposals, so scores are teacher agreement, not human-gold or factual accuracy. Human-signed accepted labels remain zero.
 
 ## Decisions added after Revision 3
 
@@ -85,6 +95,18 @@ The `sources` table can contain sensitive names, external references and metadat
 4. **Retrieve — complete:** lexical indexed search, entity-name lookup, bounded explicit-link expansion, deterministic rank fusion, evidence return and occurrence-time filters.
 5. **Redaction — implemented:** two-phase plan/approval, dependency-aware scrubbing, secure-delete/WAL finalization, integrity verification and external hash-chained backup-ledger replay. Real data remains blocked pending explicit approval.
 6. **Measure and harden — implemented:** bounded API concurrency and request bodies, metadata/memory limits, synthetic load benchmarks, regression checks, backups, recovery and release documentation.
-7. **External extractor adapter — implemented:** provider-neutral contract, strict JSON validation, exact-span validation, per-instance cooldown pool and configurable provider injection. Neural model selection, student architecture and training remain deferred.
+7. **External extractor adapter — implemented:** provider-neutral contract, strict JSON validation, exact-span validation, per-instance cooldown pool and configurable provider injection.
+8. **Associative/semantic retrieval — implemented in this feature:** deterministic claim associations, model-versioned vector storage, indexed LSH candidate generation and optional quantized MiniLM.
+9. **Combined BC operation — implemented in this feature:** ingest-first, paragraph-level retrieval over the updated memory state, with optional extraction. The just-ingested episode is eligible for retrieval. The extractor and learned retrieval ranker still require model/data work.
+
+## Portable state and operation contract
+
+The caller-owned state API is exposed separately from the server-managed database routes:
+
+- `retrieve(text, database_state)` requires a supplied, valid SQLite state containing at least one episode in the selected namespace. Missing state or an empty memory database is an error; MEMORA does not invent a search corpus.
+- `ingest(text, database_state?)` restores the supplied state when present. When omitted, MEMORA creates a fresh database. It stores the text and returns the updated state.
+- `wrapped(text, database_state?)` (`POST /v1/state/wrapped`, also aliased as `/v1/state/bc`) with text only creates a database, ingests and returns the database state. When state is supplied, it ingests first, then retrieves from the updated database and returns the updated state plus related context.
+
+The transfer representation is an opaque base64-encoded SQLite database image, not raw SQL. MEMORA validates SQLite integrity, migration checksums and application invariants before operating on a supplied image. The portable image is size-bounded and contains the full database contents, so it must be handled as sensitive memory data. The separate `/v1/*` endpoints continue to use the service's configured persistent database.
 
 Only synthetic invented data may be used until the real-data gate is signed off.

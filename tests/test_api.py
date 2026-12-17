@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import sqlite3
+from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
 
@@ -122,7 +125,6 @@ def test_api_accepts_structured_claims_and_is_idempotent(tmp_path):
         assert replay.status_code == 200
         assert replay.json()["created"] is False
         assert replay.json()["extraction_run_id"] == first.json()["extraction_run_id"]
-
 
 
 def test_api_retrieve_returns_episode_context(tmp_path):
@@ -293,7 +295,6 @@ def test_api_enforces_maximum_in_flight_connections(tmp_path, monkeypatch):
             assert second.json()["detail"] == {"code": "capacity_exceeded"}
             release.set()
             assert first.result(timeout=5).status_code == 200
-
 
 
 def test_provider_extract_endpoint_validates_and_stores_adapter_output(tmp_path):
@@ -479,3 +480,273 @@ def test_request_body_middleware_rejects_ambiguous_content_length():
 
     assert sent[0]["status"] == 400
     assert b"invalid_content_length" in sent[1]["body"]
+
+
+def test_api_bc_retrieves_semantic_fragment_and_stores_messy_paragraph(tmp_path):
+    class FixedEmbedder:
+        model_id = "api-test-4d-v1"
+
+        def embed(self, texts):
+            return [
+                (1.0, 0.0, 0.0, 0.0)
+                if any(term in text.casefold() for term in ("dog", "canine", "puppy"))
+                else (0.0, 1.0, 0.0, 0.0)
+                for text in texts
+            ]
+
+    settings = _settings(database_path=tmp_path / "bc-api.sqlite3", namespace="api-bc")
+    embedder = FixedEmbedder()
+    with TestClient(
+        create_app(settings, embedding_provider=embedder),
+        headers={"X-Memora-API-Key": API_TOKEN},
+    ) as client:
+        old = client.post(
+            "/v1/ingest",
+            json={"text": "Alex adopted a dog from the shelter."},
+        )
+        assert old.status_code == 201
+        old_id = old.json()["episode_id"]
+
+        messy = (
+            'No bro, that is unrelated. '
+            '"I grab a stick and throw it near the canine." '
+            'Hey guys relax. "Gabe Newell is the goat."'
+        )
+        response = client.post(
+            "/v1/bc",
+            json={"text": messy, "limit": 10, "max_hops": 2},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["stored"] is True
+        assert payload["episode_id"] != old_id
+        assert payload["semantic_enabled"] is True
+        assert any(
+            item["memory_type"] == "episode" and item["memory_id"] == old_id
+            for item in payload["related"]
+        )
+        assert payload["elapsed_ms"] >= 0
+
+
+def test_bc_provider_inference_runs_without_an_open_database_connection(tmp_path, monkeypatch):
+    from memora.api import app as app_module
+    from memora.extractors import ProviderOutput
+
+    settings = _settings(database_path=tmp_path / "bc-provider.sqlite3", namespace="bc-provider")
+    active_connections = 0
+    original_connect = app_module.connect
+
+    @contextmanager
+    def tracked_connect(*args, **kwargs):
+        nonlocal active_connections
+        connection = original_connect(*args, **kwargs)
+        active_connections += 1
+        try:
+            yield connection
+        finally:
+            connection.close()
+            active_connections -= 1
+
+    monkeypatch.setattr(app_module, "connect", tracked_connect)
+
+    class ConnectionAwareProvider:
+        provider_id = "fake-deepseek"
+
+        def __init__(self):
+            self.calls = []
+
+        def extract(self, source_text):
+            assert active_connections == 0
+            self.calls.append(source_text)
+            return ProviderOutput(
+                "deepseek.test",
+                "mock-v1",
+                {"entities": [], "claims": []},
+            )
+
+    provider = ConnectionAwareProvider()
+    with TestClient(
+        create_app(settings, extraction_provider=provider),
+        headers={"X-Memora-API-Key": API_TOKEN},
+    ) as client:
+        response = client.post(
+            "/v1/bc",
+            json={"text": "A synthetic source episode.", "run_extraction": True},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["extraction_status"] == "provider_extraction_completed"
+    assert payload["extraction_run_id"]
+    assert provider.calls == ["A synthetic source episode."]
+    assert active_connections == 0
+
+
+def test_bc_rejects_store_input_false(tmp_path):
+    settings = _settings(database_path=tmp_path / "bc-no-store.sqlite3", namespace="bc-no-store")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/bc",
+            json={"text": "A synthetic source episode.", "store_input": False},
+        )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "store_input"]
+
+
+def test_default_extraction_provider_reads_environment_keys(monkeypatch):
+    from memora.api.app import _default_extraction_provider
+    from memora.extractors import ProviderPool
+
+    monkeypatch.setenv("MEMORA_DEEPSEEK_API_KEYS", '{"instance-a":"sk-test-one","instance-b":"sk-test-two"}')
+    monkeypatch.setenv("MEMORA_DEEPSEEK_COOLDOWN_SECONDS", "60")
+    provider = _default_extraction_provider()
+
+    assert isinstance(provider, ProviderPool)
+    assert provider.provider_ids == ("instance-a", "instance-b")
+
+
+def test_state_api_ingest_returns_portable_sqlite_state_and_retrieve_requires_it(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-state.sqlite3", namespace="portable-state")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        ingested = client.post(
+            "/v1/state/ingest",
+            json={"text": "Linus works on the Linux kernel."},
+        )
+        assert ingested.status_code == 200
+        first = ingested.json()
+        assert first["operation"] == "ingest"
+        assert first["created"] is True
+        assert first["database_state"]
+        assert first["database_state_bytes"] > 0
+        assert len(first["database_state_sha256"]) == 64
+        assert len(base64.b64decode(first["database_state"])) == first["database_state_bytes"]
+
+        missing_state = client.post("/v1/state/retrieve", json={"text": "Linux kernel"})
+        assert missing_state.status_code == 422
+
+        retrieved = client.post(
+            "/v1/state/retrieve",
+            json={
+                "text": "Linux kernel",
+                "database_state": first["database_state"],
+            },
+        )
+        assert retrieved.status_code == 200
+        episodes = retrieved.json()["retrieval"]["episodes"]
+        assert any(item["episode_id"] == first["episode_id"] for item in episodes)
+
+
+def test_state_ingest_accepts_and_returns_updated_database_state(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-append.sqlite3", namespace="portable-append")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        first = client.post("/v1/state/ingest", json={"text": "Ada studies mathematics."})
+        second = client.post(
+            "/v1/state/ingest",
+            json={
+                "text": "Ada also studies computer science.",
+                "database_state": first.json()["database_state"],
+            },
+        )
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert second.json()["created"] is True
+        retrieved = client.post(
+            "/v1/state/retrieve",
+            json={
+                "text": "Ada",
+                "database_state": second.json()["database_state"],
+                "limit": 10,
+            },
+        )
+        assert retrieved.status_code == 200
+        episode_ids = {item["episode_id"] for item in retrieved.json()["retrieval"]["episodes"]}
+        assert first.json()["episode_id"] in episode_ids
+        assert second.json()["episode_id"] in episode_ids
+
+
+def test_state_retrieve_rejects_an_empty_sqlite_database(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-empty.sqlite3", namespace="portable-empty")
+    empty = sqlite3.connect(":memory:")
+    try:
+        empty_state = base64.b64encode(empty.serialize()).decode("ascii")
+    finally:
+        empty.close()
+
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/state/retrieve",
+            json={"text": "Anything", "database_state": empty_state},
+        )
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "database_empty"}
+
+
+def test_state_bc_text_only_ingests_and_returns_database_without_retrieval(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-bc-new.sqlite3", namespace="portable-bc-new")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/state/bc",
+            json={"text": "Alex collects vintage cameras."},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "ingest_only"
+    assert payload["stored"] is True
+    assert payload["episode_id"]
+    assert payload["related"] == []
+    assert payload["related_text"] == ""
+    assert payload["retrieval"] is None
+    assert payload["database_state"]
+
+
+def test_state_bc_with_database_ingests_then_retrieves_updated_state(tmp_path):
+    settings = _settings(database_path=tmp_path / "portable-bc-existing.sqlite3", namespace="portable-bc-existing")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        first = client.post(
+            "/v1/state/bc",
+            json={"text": "Alex adopted a dog from the shelter."},
+        )
+        assert first.status_code == 200
+        second = client.post(
+            "/v1/state/bc",
+            json={
+                "text": "Alex took the dog for a walk this morning.",
+                "database_state": first.json()["database_state"],
+            },
+        )
+    assert second.status_code == 200
+    payload = second.json()
+    assert payload["mode"] == "ingest_and_retrieve"
+    assert payload["stored"] is True
+    assert payload["episode_id"] != first.json()["episode_id"]
+    related_episodes = {
+        item["memory_id"] for item in payload["related"]
+        if item["memory_type"] == "episode"
+    }
+    assert payload["episode_id"] in related_episodes
+    assert first.json()["episode_id"] in related_episodes
+    assert "[EPISODE]" in payload["related_text"]
+    assert payload["database_state"]
+
+
+def test_persistent_retrieve_rejects_empty_database(tmp_path):
+    settings = _settings(database_path=tmp_path / "empty-retrieve.sqlite3", namespace="empty-retrieve")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post("/v1/retrieve", json={"query": "Nothing stored yet"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "database_empty"}
+
+
+
+def test_state_wrapped_alias_uses_same_text_only_contract(tmp_path):
+    settings = _settings(database_path=tmp_path / "wrapped-alias.sqlite3", namespace="wrapped-alias")
+    with TestClient(create_app(settings), headers={"X-Memora-API-Key": API_TOKEN}) as client:
+        response = client.post(
+            "/v1/state/wrapped",
+            json={"text": "Ada writes mathematical proofs."},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "ingest_only"
+    assert payload["stored"] is True
+    assert payload["database_state"]
+    assert payload["related"] == []

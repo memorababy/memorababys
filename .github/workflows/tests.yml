@@ -62,7 +62,7 @@ jobs:
           migration_dir = files("memora").joinpath("storage", "migrations")
           packaged = {item.name for item in migration_dir.iterdir() if item.name.endswith(".sql")}
           expected = {f"{index:04d}_{name}.sql" for index, name in enumerate(
-              ("initial", "seed_predicates", "extraction_payload_hash", "entity_name_search", "redaction_execution"),
+              ("initial", "seed_predicates", "extraction_payload_hash", "entity_name_search", "redaction_execution", "associative_semantic_memory"),
               start=1,
           )}
           missing = expected - packaged
@@ -77,6 +77,239 @@ jobs:
               raise SystemExit(f"wheel applied {applied} migrations, expected {len(expected)}")
           PY
 
+  teacher-data-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install MEMORA
+        run: python -m pip install -e .
+      - name: Import all GPT-6 teacher batches cumulatively
+        run: bash training/teacher_runs/import_all_batches.sh
+      - name: Export teacher distillation and held-out reference splits
+        run: |
+          dataset="artifacts/teacher/gpt6-batch-005-dataset.jsonl"
+          memora teacher-data-validate --input "$dataset"
+          memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-train-distillation.jsonl --split train
+          memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-validation-reference.jsonl --split validation
+          memora teacher-data-export-candidates --input "$dataset" --output artifacts/teacher/gpt6-test-reference.jsonl --split test
+      - name: Verify teacher export checksums and split provenance
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          expected = {
+              "gpt6-train-distillation.jsonl": ("train", 30),
+              "gpt6-validation-reference.jsonl": ("validation", 10),
+              "gpt6-test-reference.jsonl": ("test", 10),
+          }
+          required = {
+              "schema_version", "example_id", "group_id", "split", "input_text",
+              "source_sha256", "target", "supervision_source", "teacher_id", "teacher_version",
+          }
+          for filename, (split, expected_count) in expected.items():
+              path = Path("artifacts/teacher") / filename
+              rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+              if len(rows) != expected_count:
+                  raise SystemExit(f"{filename}: expected {expected_count} rows, found {len(rows)}")
+              for row in rows:
+                  if set(row) != required:
+                      raise SystemExit(f"{filename}: unexpected export schema")
+                  if row["split"] != split or row["supervision_source"] != "teacher_generated":
+                      raise SystemExit(f"{filename}: wrong split or supervision provenance")
+                  if row["teacher_id"] != "gpt-6" or row["teacher_version"] != "gpt-6-prompt-v1":
+                      raise SystemExit(f"{filename}: unexpected teacher identity/version")
+                  digest = hashlib.sha256(row["input_text"].encode("utf-8")).hexdigest()
+                  if row["source_sha256"] != digest:
+                      raise SystemExit(f"{filename}: source checksum mismatch for {row['example_id']}")
+          print("Teacher exports: 30 train, 10 validation, 10 test; all source checksums verified.")
+          PY
+      - name: Upload reproducible teacher dataset
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpt6-teacher-distillation-data
+          path: artifacts/teacher/
+          if-no-files-found: error
+          retention-days: 30
+
+  student-model-package:
+    needs: teacher-data-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install MEMORA
+        run: python -m pip install -e .
+      - name: Download the validated GPT-6 teacher dataset
+        uses: actions/download-artifact@v7
+        with:
+          name: gpt6-teacher-distillation-data
+          path: artifacts/teacher
+      - name: Train entity-only student and evaluate on validation
+        run: |
+          mkdir -p artifacts/student
+          memora student-train \
+            --train artifacts/teacher/gpt6-train-distillation.jsonl \
+            --validation artifacts/teacher/gpt6-validation-reference.jsonl \
+            --model-output artifacts/student/entity-student-v1.json \
+            --validation-predictions artifacts/student/gpt6-validation-predictions.jsonl \
+            --validation-report artifacts/student/gpt6-validation-report.json \
+            --epochs 20 \
+            --seed 13
+      - name: Upload Phase 3A student and validation report
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpt6-entity-student-phase3a
+          path: artifacts/student/
+          if-no-files-found: error
+          retention-days: 30
+
+  claim-student-package:
+    needs: [teacher-data-package, student-model-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install MEMORA
+        run: python -m pip install -e .
+      - name: Download the verified GPT-6 teacher dataset
+        uses: actions/download-artifact@v7
+        with:
+          name: gpt6-teacher-distillation-data
+          path: artifacts/teacher
+      - name: Download the Phase 3A entity model for end-to-end evaluation
+        uses: actions/download-artifact@v7
+        with:
+          name: gpt6-entity-student-phase3a
+          path: artifacts/student
+      - name: Train Phase 3B relation student and evaluate only on validation
+        run: |
+          mkdir -p artifacts/claim-student
+          memora claim-student-train \
+            --train artifacts/teacher/gpt6-train-distillation.jsonl \
+            --validation artifacts/teacher/gpt6-validation-reference.jsonl \
+            --model-output artifacts/claim-student/relation-student-v1.json \
+            --validation-predictions artifacts/claim-student/gpt6-validation-predictions.jsonl \
+            --validation-report artifacts/claim-student/gpt6-validation-report.json
+      - name: Evaluate the combined Phase 3A+3B local provider end to end
+        run: |
+          memora claim-student-evaluate-end-to-end \
+            --entity-model artifacts/student/entity-student-v1.json \
+            --model artifacts/claim-student/relation-student-v1.json \
+            --dataset artifacts/teacher/gpt6-validation-reference.jsonl \
+            --split validation \
+            --predictions artifacts/claim-student/gpt6-end-to-end-predictions.jsonl \
+            --report artifacts/claim-student/gpt6-end-to-end-report.json
+      - name: Verify end-to-end provider validation and source evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("artifacts/claim-student/gpt6-end-to-end-report.json").read_text(encoding="utf-8"))
+          if report["split"] != "validation" or report["examples"] != 10:
+              raise SystemExit("end-to-end evaluation must use exactly the 10 validation examples")
+          if report["entity_input"] != "local_entity_student_predictions":
+              raise SystemExit("end-to-end report did not use the Phase 3A entity student")
+          if report["supervision_source"] != "teacher_generated":
+              raise SystemExit("unexpected end-to-end supervision provenance")
+          references = {
+              row["example_id"]: row
+              for row in (
+                  json.loads(line)
+                  for line in Path("artifacts/teacher/gpt6-validation-reference.jsonl").read_text(encoding="utf-8").splitlines()
+                  if line.strip()
+              )
+          }
+          predictions = [
+              json.loads(line)
+              for line in Path("artifacts/claim-student/gpt6-end-to-end-predictions.jsonl").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+          if len(predictions) != 10 or {row["example_id"] for row in predictions} != set(references):
+              raise SystemExit("end-to-end predictions do not match validation IDs")
+          quote_checks = 0
+          for row in predictions:
+              if set(row) != {"example_id", "extraction"} or set(row["extraction"]) != {"entities", "claims"}:
+                  raise SystemExit("unexpected end-to-end prediction schema")
+              source = references[row["example_id"]]["input_text"]
+              for entity in row["extraction"]["entities"]:
+                  for mention in entity["mentions"]:
+                      start, end = mention["start_char"], mention["end_char"]
+                      if start < 0 or end <= start or end > len(source) or not source[start:end].strip():
+                          raise SystemExit("end-to-end entity mention is not a valid source span")
+              for claim in row["extraction"]["claims"]:
+                  for evidence in claim["evidence"]:
+                      start, end = evidence["start_char"], evidence["end_char"]
+                      if start < 0 or end <= start or end > len(source) or source[start:end] != evidence["quote"]:
+                          raise SystemExit("end-to-end claim evidence is not an exact source span")
+                      quote_checks += 1
+          if quote_checks != report["source_quote_exact_match_checks"]:
+              raise SystemExit("end-to-end quote-check count does not match prediction evidence")
+          alignment = report["entity_reference_alignment"]
+          if alignment["predicted_entities"] != alignment["uniquely_aligned_entities"] + alignment["unaligned_entities"]:
+              raise SystemExit("end-to-end entity reference alignment counts are inconsistent")
+          print("Phase 3A+3B end-to-end: 10 validation rows, local entity model, exact source spans; test split untouched.")
+          PY
+      - name: Verify validation-only provenance and exact source evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("artifacts/claim-student/gpt6-validation-report.json").read_text(encoding="utf-8"))
+          if report["split"] != "validation" or report["examples"] != 10:
+              raise SystemExit("relation student must evaluate exactly the 10 validation examples")
+          if report["training_examples"] != 30 or report["supervision_source"] != "teacher_generated":
+              raise SystemExit("unexpected training count or supervision provenance")
+          references = {
+              row["example_id"]: row
+              for row in (
+                  json.loads(line)
+                  for line in Path("artifacts/teacher/gpt6-validation-reference.jsonl").read_text(encoding="utf-8").splitlines()
+                  if line.strip()
+              )
+          }
+          predictions = [
+              json.loads(line)
+              for line in Path("artifacts/claim-student/gpt6-validation-predictions.jsonl").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+          if len(predictions) != 10 or {row["example_id"] for row in predictions} != set(references):
+              raise SystemExit("relation student predictions do not match validation IDs")
+          quote_checks = 0
+          for row in predictions:
+              if set(row) != {"example_id", "extraction"} or set(row["extraction"]) != {"entities", "claims"}:
+                  raise SystemExit("unexpected prediction schema")
+              source = references[row["example_id"]]["input_text"]
+              for claim in row["extraction"]["claims"]:
+                  for evidence in claim["evidence"]:
+                      start, end = evidence["start_char"], evidence["end_char"]
+                      if start < 0 or end <= start or end > len(source) or source[start:end] != evidence["quote"]:
+                          raise SystemExit("relation student produced non-extractive evidence")
+                      quote_checks += 1
+          if quote_checks != report["source_quote_exact_match_checks"]:
+              raise SystemExit("report quote-check count does not match prediction evidence")
+          print("Phase 3B: 30 train rows, 10 validation rows, exact source evidence verified; test split untouched.")
+          PY
+      - name: Upload Phase 3B relation student and validation report
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpt6-relation-student-phase3b
+          path: artifacts/claim-student/
+          if-no-files-found: error
+          retention-days: 30
+
   full-benchmark:
     runs-on: ubuntu-latest
     steps:
@@ -90,3 +323,18 @@ jobs:
         run: python benchmarks/bench_memory.py
       - name: Run 1,000-episode ingest and retrieval benchmark
         run: python benchmarks/bench_pipeline.py --episodes 1000 --queries 100
+
+  semantic-benchmark:
+    # The push event runs once per branch commit; avoid duplicating a model download on pull_request.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install project, development and semantic dependencies
+        run: python -m pip install -e ".[semantic,dev]"
+      - name: Run MiniLM-backed BC benchmark
+        run: python benchmarks/bench_semantic.py --episodes 500 --queries 100 --threads 2

@@ -12,6 +12,14 @@ from pathlib import Path
 from typing import Literal
 
 from memora.backup import BackupReport, create_backup, prune_backups, restore_backup, verify_backup
+from memora.claim_student import (
+    claim_student_model_from_json,
+    claim_student_model_to_json,
+    evaluate_claim_student,
+    evaluate_claim_student_end_to_end,
+    train_claim_student,
+)
+from memora.clock import utc_timestamp
 from memora.config import Settings
 from memora.evaluation import evaluate_teacher_predictions
 from memora.redaction import (
@@ -25,13 +33,19 @@ from memora.redaction import (
 from memora.startup import initialize
 from memora.storage.db import connect
 from memora.storage.integrity import check_database
+from memora.student import evaluate_entity_student, student_model_from_json, student_model_to_json, train_entity_student
 from memora.teacher_dataset import (
     export_accepted_teacher_data_jsonl,
+    export_teacher_supervision_jsonl,
     reviewer_id_for_token,
     reviewer_tokens_from_env,
     sign_teacher_dataset_record,
     split_jsonl_lines,
     validate_teacher_dataset_jsonl,
+)
+from memora.teacher_pipeline import (
+    build_teacher_prompt_manifest,
+    import_teacher_proposals_jsonl,
 )
 
 
@@ -71,6 +85,14 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--output", type=Path, required=True)
     export.add_argument("--split", choices=("train", "validation", "test"), required=True)
 
+    teacher_export = subparsers.add_parser(
+        "teacher-data-export-candidates",
+        help="export GPT-6 teacher-generated targets with explicit non-human provenance",
+    )
+    teacher_export.add_argument("--input", type=Path, required=True)
+    teacher_export.add_argument("--output", type=Path, required=True)
+    teacher_export.add_argument("--split", choices=("train", "validation", "test"), required=True)
+
     evaluate = subparsers.add_parser(
         "teacher-data-evaluate",
         help="evaluate student predictions against signed accepted validation/test labels",
@@ -78,6 +100,84 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--dataset", type=Path, required=True)
     evaluate.add_argument("--predictions", type=Path, required=True)
     evaluate.add_argument("--split", choices=("validation", "test"), required=True)
+
+    prompt = subparsers.add_parser(
+        "teacher-data-prompt",
+        help="create a source-only GPT prompt pack for one synthetic dataset split",
+    )
+    prompt.add_argument("--input", type=Path, required=True)
+    prompt.add_argument("--output", type=Path, required=True)
+    prompt.add_argument("--split", choices=("train", "validation", "test"), required=True)
+    prompt.add_argument("--limit", type=int, default=10)
+    prompt.add_argument("--offset", type=int, default=0, help="number of pending proposals to skip in this split")
+
+    teacher_import = subparsers.add_parser(
+        "teacher-data-import",
+        help="validate and import GPT-generated proposals without approving them",
+    )
+    teacher_import.add_argument("--input", type=Path, required=True, help="current canonical proposal dataset")
+    teacher_import.add_argument("--manifest", type=Path, required=True, help="unchanged prompt manifest sent to GPT")
+    teacher_import.add_argument("--candidates", type=Path, required=True, help="GPT's JSONL-only response")
+    teacher_import.add_argument("--output", type=Path, required=True, help="new proposal dataset; never overwritten")
+
+    student_train = subparsers.add_parser(
+        "student-train",
+        help="train the CPU-only entity-span student and report teacher agreement on validation",
+    )
+    student_train.add_argument("--train", type=Path, required=True)
+    student_train.add_argument("--validation", type=Path, required=True)
+    student_train.add_argument("--model-output", type=Path, required=True)
+    student_train.add_argument("--validation-predictions", type=Path, required=True)
+    student_train.add_argument("--validation-report", type=Path, required=True)
+    student_train.add_argument("--epochs", type=int, default=20)
+    student_train.add_argument("--seed", type=int, default=13)
+
+    student_evaluate = subparsers.add_parser(
+        "student-evaluate",
+        help="evaluate a frozen entity-span student against GPT teacher validation/test references",
+    )
+    student_evaluate.add_argument("--model", type=Path, required=True)
+    student_evaluate.add_argument("--dataset", type=Path, required=True)
+    student_evaluate.add_argument("--split", choices=("validation", "test"), required=True)
+    student_evaluate.add_argument("--predictions", type=Path, required=True)
+    student_evaluate.add_argument("--report", type=Path, required=True)
+
+    claim_student_train = subparsers.add_parser(
+        "claim-student-train",
+        help="train the conservative Phase 3B relation student and evaluate only on validation",
+    )
+    claim_student_train.add_argument("--train", type=Path, required=True)
+    claim_student_train.add_argument("--validation", type=Path, required=True)
+    claim_student_train.add_argument("--model-output", type=Path, required=True)
+    claim_student_train.add_argument("--validation-predictions", type=Path, required=True)
+    claim_student_train.add_argument("--validation-report", type=Path, required=True)
+
+    claim_student_evaluate = subparsers.add_parser(
+        "claim-student-evaluate",
+        help="evaluate a frozen Phase 3B relation student against teacher validation references only",
+    )
+    claim_student_evaluate.add_argument("--model", type=Path, required=True)
+    claim_student_evaluate.add_argument("--dataset", type=Path, required=True)
+    claim_student_evaluate.add_argument("--split", choices=("validation",), required=True)
+    claim_student_evaluate.add_argument("--predictions", type=Path, required=True)
+    claim_student_evaluate.add_argument("--report", type=Path, required=True)
+
+    claim_student_end_to_end = subparsers.add_parser(
+        "claim-student-evaluate-end-to-end",
+        help="evaluate the Phase 3A+3B local provider pipeline against teacher validation references only",
+    )
+    claim_student_end_to_end.add_argument("--entity-model", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--model", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--dataset", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--split", choices=("validation",), required=True)
+    claim_student_end_to_end.add_argument("--predictions", type=Path, required=True)
+    claim_student_end_to_end.add_argument("--report", type=Path, required=True)
+
+    semantic_index = subparsers.add_parser(
+        "semantic-index",
+        help="download/warm MiniLM and index existing episode segments and claim renderings",
+    )
+    semantic_index.add_argument("--limit", type=int, default=1_000, help="maximum episodes to scan (1-20000)")
 
     plan = subparsers.add_parser("redaction-plan", help="create a non-destructive redaction plan")
     plan.add_argument("--target-kind", choices=("episode", "source", "origin", "entity"), required=True)
@@ -114,6 +214,40 @@ def _publish_new_file(temporary_path: Path, output_path: Path, *, conflict_error
     except FileExistsError as exc:
         raise ValueError(conflict_error) from exc
     temporary_path.unlink()
+
+
+def _publish_student_outputs(outputs: dict[Path, str]) -> None:
+    """Publish new model/report files without overwriting existing paths."""
+    paths = list(outputs)
+    if len({path.resolve() for path in paths}) != len(paths):
+        raise ValueError("student_output_paths_must_be_distinct")
+    if any(path.exists() for path in paths):
+        raise ValueError("student_output_already_exists")
+    temporaries: list[tuple[Path, Path]] = []
+    published: list[Path] = []
+    try:
+        for output_path, content in outputs.items():
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=output_path.parent,
+                prefix=f".{output_path.name}.", suffix=".tmp", delete=False,
+            ) as handle:
+                temporary_path = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temporaries.append((temporary_path, output_path))
+        for temporary_path, output_path in temporaries:
+            _publish_new_file(
+                temporary_path, output_path, conflict_error="student_output_already_exists"
+            )
+            published.append(output_path)
+    except (OSError, ValueError):
+        for output_path in published:
+            output_path.unlink(missing_ok=True)
+        for temporary_path, _ in temporaries:
+            temporary_path.unlink(missing_ok=True)
+        raise
 
 
 def _backup_report_payload(report: BackupReport) -> dict[str, object]:
@@ -200,6 +334,140 @@ def main() -> int:
                 export_temporary_path.unlink(missing_ok=True)
             print(
                 json.dumps({"status": "error", "code": "dataset_export_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "teacher-data-export-candidates":
+        teacher_export_temporary_path: Path | None = None
+        try:
+            if args.input.resolve() == args.output.resolve():
+                raise ValueError("teacher_export_output_must_not_overwrite_input")
+            if args.output.exists():
+                raise ValueError("teacher_export_output_already_exists")
+            output_content = export_teacher_supervision_jsonl(
+                args.input.read_text(encoding="utf-8"),
+                split=args.split,
+                reviewer_tokens=reviewer_tokens_from_env(),
+            )
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.output.parent,
+                prefix=f".{args.output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                teacher_export_temporary_path = Path(temporary_file.name)
+                temporary_file.write(output_content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            _publish_new_file(
+                teacher_export_temporary_path,
+                args.output,
+                conflict_error="teacher_export_output_already_exists",
+            )
+            print(json.dumps({
+                "status": "ok",
+                "split": args.split,
+                "records": sum(bool(line.strip()) for line in split_jsonl_lines(output_content)),
+                "supervision_source": "teacher_generated",
+                "teacher_id": "gpt-6",
+                "teacher_version": "gpt-6-prompt-v1",
+                "output": str(args.output),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            if teacher_export_temporary_path is not None:
+                teacher_export_temporary_path.unlink(missing_ok=True)
+            print(
+                json.dumps({"status": "error", "code": "teacher_candidate_export_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "teacher-data-prompt":
+        prompt_temporary_path: Path | None = None
+        try:
+            if args.input.resolve() == args.output.resolve():
+                raise ValueError("teacher_prompt_output_must_not_overwrite_input")
+            if args.output.exists():
+                raise ValueError("teacher_prompt_output_already_exists")
+            prompt_content = build_teacher_prompt_manifest(
+                args.input.read_text(encoding="utf-8"),
+                split=args.split,
+                limit=args.limit,
+                offset=args.offset,
+                reviewer_tokens=reviewer_tokens_from_env(),
+            )
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.output.parent,
+                prefix=f".{args.output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                prompt_temporary_path = Path(temporary_file.name)
+                temporary_file.write(prompt_content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            _publish_new_file(prompt_temporary_path, args.output, conflict_error="teacher_prompt_output_already_exists")
+            manifest = json.loads(prompt_content)
+            print(json.dumps({
+                "status": "ok",
+                "split": args.split,
+                "offset": args.offset,
+                "tasks": len(manifest["tasks"]),
+                "output": str(args.output),
+                "bytes": len(prompt_content.encode("utf-8")),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            if prompt_temporary_path is not None:
+                prompt_temporary_path.unlink(missing_ok=True)
+            print(
+                json.dumps({"status": "error", "code": "teacher_prompt_failed", "detail": str(exc)}),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "teacher-data-import":
+        import_temporary_path: Path | None = None
+        try:
+            if args.input.resolve() == args.output.resolve():
+                raise ValueError("teacher_import_output_must_not_overwrite_input")
+            if args.output.exists():
+                raise ValueError("teacher_import_output_already_exists")
+            output_content, summary = import_teacher_proposals_jsonl(
+                args.input.read_text(encoding="utf-8"),
+                args.manifest.read_text(encoding="utf-8"),
+                args.candidates.read_text(encoding="utf-8"),
+                reviewer_tokens=reviewer_tokens_from_env(),
+            )
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.output.parent,
+                prefix=f".{args.output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                import_temporary_path = Path(temporary_file.name)
+                temporary_file.write(output_content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            _publish_new_file(import_temporary_path, args.output, conflict_error="teacher_import_output_already_exists")
+            print(json.dumps({**summary, "output": str(args.output)}, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            if import_temporary_path is not None:
+                import_temporary_path.unlink(missing_ok=True)
+            print(
+                json.dumps({"status": "error", "code": "teacher_import_failed", "detail": str(exc)}),
                 file=sys.stderr,
             )
             return 2
@@ -316,9 +584,157 @@ def main() -> int:
             )
             return 2
 
+    if args.command == "student-train":
+        try:
+            result = train_entity_student(
+                args.train.read_text(encoding="utf-8"),
+                args.validation.read_text(encoding="utf-8"),
+                epochs=args.epochs,
+                seed=args.seed,
+            )
+            _publish_student_outputs({
+                args.model_output: student_model_to_json(result.model),
+                args.validation_predictions: result.validation_predictions_jsonl,
+                args.validation_report: json.dumps(result.validation_report, ensure_ascii=False, indent=2) + "\n",
+            })
+            print(json.dumps({
+                "status": "ok",
+                "algorithm": result.model.algorithm,
+                "training_examples": len(result.model.training_example_ids),
+                "validation_examples": result.validation_report["examples"],
+                "model": str(args.model_output),
+                "validation_report": str(args.validation_report),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "student_training_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "student-evaluate":
+        try:
+            model = student_model_from_json(args.model.read_text(encoding="utf-8"))
+            report, predictions = evaluate_entity_student(
+                model, args.dataset.read_text(encoding="utf-8"), expected_split=args.split
+            )
+            _publish_student_outputs({
+                args.predictions: predictions,
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+            })
+            print(json.dumps({
+                "status": "ok", "split": args.split, "examples": report["examples"],
+                "report": str(args.report), "predictions": str(args.predictions),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "student_evaluation_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "claim-student-train":
+        try:
+            claim_result = train_claim_student(
+                args.train.read_text(encoding="utf-8"),
+                args.validation.read_text(encoding="utf-8"),
+            )
+            _publish_student_outputs({
+                args.model_output: claim_student_model_to_json(claim_result.model),
+                args.validation_predictions: claim_result.validation_predictions_jsonl,
+                args.validation_report: json.dumps(claim_result.validation_report, ensure_ascii=False, indent=2) + "\n",
+            })
+            print(json.dumps({
+                "status": "ok",
+                "algorithm": claim_result.model.algorithm,
+                "training_examples": len(claim_result.model.training_example_ids),
+                "training_templates": len(claim_result.model.templates),
+                "validation_examples": claim_result.validation_report["examples"],
+                "validation_report": str(args.validation_report),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "claim_student_training_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "claim-student-evaluate":
+        try:
+            claim_model = claim_student_model_from_json(args.model.read_text(encoding="utf-8"))
+            report, predictions = evaluate_claim_student(
+                claim_model, args.dataset.read_text(encoding="utf-8"), expected_split=args.split
+            )
+            _publish_student_outputs({
+                args.predictions: predictions,
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+            })
+            print(json.dumps({
+                "status": "ok", "split": args.split, "examples": report["examples"],
+                "report": str(args.report), "predictions": str(args.predictions),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error", "code": "claim_student_evaluation_failed", "detail": str(exc)
+            }), file=sys.stderr)
+            return 2
+
+    if args.command == "claim-student-evaluate-end-to-end":
+        try:
+            entity_model = student_model_from_json(args.entity_model.read_text(encoding="utf-8"))
+            claim_model = claim_student_model_from_json(args.model.read_text(encoding="utf-8"))
+            report, predictions = evaluate_claim_student_end_to_end(
+                entity_model,
+                claim_model,
+                args.dataset.read_text(encoding="utf-8"),
+                expected_split=args.split,
+            )
+            _publish_student_outputs({
+                args.predictions: predictions,
+                args.report: json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+            })
+            print(json.dumps({
+                "status": "ok",
+                "split": args.split,
+                "examples": report["examples"],
+                "report": str(args.report),
+                "predictions": str(args.predictions),
+            }, indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(json.dumps({
+                "status": "error",
+                "code": "claim_student_end_to_end_evaluation_failed",
+                "detail": str(exc),
+            }), file=sys.stderr)
+            return 2
+
     settings = Settings.from_env()
     database_path = args.database or settings.database_path
     try:
+        if args.command == "semantic-index":
+            from memora.semantic import MiniLMOnnxEmbedder, index_all_missing_embeddings
+
+            initialize(database_path, settings)
+            embedder = MiniLMOnnxEmbedder(intra_op_threads=2)
+            with connect(database_path, settings) as connection:
+                index_report = index_all_missing_embeddings(
+                    connection,
+                    settings,
+                    embedder,
+                    created_at=utc_timestamp(),
+                    episode_limit=args.limit,
+                )
+                integrity_report = check_database(connection)
+            print(json.dumps({
+                "status": "ok" if integrity_report.ok else "integrity_failed",
+                "model_id": embedder.model_id,
+                "index": index_report,
+                "integrity": {"ok": integrity_report.ok, "problems": list(integrity_report.problems)},
+            }, indent=2))
+            return 0 if integrity_report.ok else 1
+
         if args.command == "backup-create":
             initialize(database_path, settings)
             backup_report = create_backup(database_path, args.directory, settings)
