@@ -270,9 +270,9 @@ The CI job `student-model-package` downloads the validated Phase 2 teacher artif
 
 Teacher-agreement reports are not objective accuracy scores: all current targets were produced by GPT-6 and remain unsigned proposals. Human-signed references continue to use the separate `teacher-data-evaluate` path.
 
-## Phase 3B: conservative relation and claim student
+## Phase 3B: source-anchored relation and claim student
 
-The `memora claim-student-train` command trains the first relation/claim student from the same provenance-checked GPT-6 exports:
+The `memora claim-student-train` command trains the relation student from the same provenance-checked GPT-6 exports:
 
 ~~~bash
 memora claim-student-train \
@@ -283,16 +283,26 @@ memora claim-student-train \
   --validation-report artifacts/claim-student/gpt6-validation-report.json
 ~~~
 
-This is a deliberately conservative, CPU-only source-template baseline, not a general language model or a semantic relation model. It replaces entity mentions and explicit year/month/day values with typed placeholders, then memorizes exact normalized sentence patterns from claims in the train partition. Entity references remain local to each extraction; the student does not merge same-name people or resolve pronouns. At inference it emits only a registered entity-object relation for an exact, unambiguous training pattern. Unknown patterns abstain.
+This CPU-only baseline combines train-derived cue-family heads with an exact normalized-template fallback. It learns predicate families for employment, residence, membership, participation, location and relatedness from the 30 train rows. At inference it binds those heads only to explicit entity mentions in the current source, applies bounded source-cue mention proposals for constructions such as participation objects, locative arguments, possessive objects and reported document/agent roles, and derives polarity, hedging, assertion mode, attribution and temporal notes from the source wording. It does not merge same-name entities or resolve pronouns.
 
-The claim fields are represented as separate structured decisions: predicate, object kind, assertion mode, polarity, hedging, attribution roles, start/end validity and time notes. Conflicting mandatory heads suppress the claim. An ambiguous time head suppresses only that temporal value; it does not invent a date or discard an otherwise unambiguous relation. Attribution roles are stored relative to the subject, object and other explicitly mentioned entities, then rebound to the current extraction's local refs. Missing or ambiguous speaker entities cause abstention. Hypothetical and reported modes and hedged language are preserved as metadata, not silently converted into established facts. Questions abstain.
+Literal `has_attribute` values use a separate source-extractive path. The model preserves modal wording such as “may” and “might”, negation and bounded temporal language rather than silently converting them into facts. It may preserve the surface object phrase rather than paraphrase or resolve a pronoun. For example, the source phrase “the chair has not confirmed it” stays source-grounded; the model does not replace “it” with an inferred proposition. Questions, ambiguous pronouns and unsupported cue patterns abstain. Cue-generated entity mentions are also source spans, are bounded by MEMORA’s schema limits, and exclude obvious temporal tokens.
 
-Evidence emitted by the baseline is the complete source sentence. The quote is checked against the exact Python Unicode character offsets before a prediction is returned. The fixed extraction-confidence value is an uncalibrated placeholder, not a probability. The supported entity-object predicates are `lives_in`, `works_for`, `located_in`, `member_of`, `participated_in` and `related_to`. Literal `has_attribute` values are intentionally not decoded by this baseline and are explicit abstentions; do not treat an omitted literal claim as a negative fact.
+Claim decisions remain structured and separate: predicate/object kind, assertion mode, polarity, hedging, attribution chain, validity start/end and time notes. Conflicting mandatory heads suppress a claim; ambiguous time heads suppress only the uncertain time. Evidence is an exact source sentence or contrastive clause with Python Unicode offsets and is revalidated by MEMORA before output. Extraction confidence remains a fixed, uncalibrated placeholder.
 
-The validation report is relation-isolated: it supplies the teacher's entity mentions and measures claim-structure agreement on the 10 validation examples. It does not measure end-to-end extraction with the Phase 3A entity model. The CI job `claim-student-package` trains only on the 30 train rows, checks the 10 validation predictions and exact source quotes, and publishes `gpt6-relation-student-phase3b`. Neither the train nor evaluation command opens the 10-record test export. The CLI's evaluation command accepts validation only until design and model-selection choices are frozen.
+The Phase 3B CI job now evaluates in two ways on the 10 validation examples:
+1. **Relation-isolated:** uses teacher-provided entity mentions to measure the relation/literal heads without conflating Phase 3A mention errors.
+2. **End-to-end local pipeline:** runs the Phase 3A entity student, applies source-cue mention proposals, and then runs Phase 3B. For scoring only, predicted refs are aligned to teacher refs only through unique exact source-span matches; unmatched refs remain errors. The model does not receive teacher entity refs as inference inputs.
 
-`LocalRelationStudentProvider` is available for explicit local construction, but the default API does not select it. Phase 3A remains the safe entity-only provider; DeepSeek selection and behavior remain unchanged. The Phase 3B model must not become an API default or be described as production-ready on these synthetic targets.
+The end-to-end validation report for the current model records:
+- Entity mention span F1 **1.00** (23 TP, 0 FP, 0 FN); typed-span F1 **0.9565** (22 TP, 1 FP, 1 FN).
+- Entity-object claim F1 **1.00** (2 TP, 0 FP, 0 FN).
+- Literal claim-core F1 **1.00** (4 TP, 0 FP, 0 FN).
+- Literal full-value structure F1 **0.75** (3 TP, 1 FP, 1 FN); exact literal object text matched **3 of 4**. One teacher target paraphrases “confirmed it”; the model retains the source wording and does not resolve the pronoun.
+- All **6** emitted claims passed exact source-quote checks. The three ambiguous-pronoun and two question examples remained abstentions.
 
-All current supervision is GPT-generated and unsigned. The report therefore describes teacher agreement only, not factual accuracy or human-gold quality. Human-signed review remains a separate lane; no manual approval or signature is implied by training or CI.
+These are GPT-teacher agreement metrics on 10 synthetic validation examples, not human-gold accuracy. The labels remain unsigned proposals, with zero signed accepted human labels. The test export is not loaded by the trainer, either evaluator, or Phase 3 CI job. The current cue/template learner is a narrow feasibility baseline—not a general semantic parser and not evidence of production readiness.
 
-**Current Phase 3B validation outcome:** the 10-example teacher validation set contains 2 entity-object claims and 4 literal-value claims. This exact-template baseline emitted 0 claims: relation true positives 0, false positives 0, false negatives 2, F1 0.0. It abstained on 49 unseen candidate templates and 2 question sentences. The fixed evidence validation path was exercised by unit tests, but the corpus validation report has 0 emitted-evidence quote checks because no claims were predicted. This means CI confirms reproducible packaging and safe abstention, not generalization to held-out relation phrasing. Do not select this model for API use; improve training coverage or the relation learner and re-evaluate on validation before considering activation.
+`LocalRelationStudentProvider` combines Phase 3A and Phase 3B but remains opt-in through explicit construction. The default API provider selection is unchanged: Phase 3A remains the safe entity-only local fallback, and the configured DeepSeek path is unchanged. Do not select the relation provider as the API default without broader independent evaluation and human-reviewed references.
+
+The CI job `claim-student-package` downloads the verified 30-row train and 10-row validation exports plus the Phase 3A model, trains Phase 3B on train only, runs both validation reports, verifies the exact source spans and training provenance, and uploads `gpt6-relation-student-phase3b`. The test partition remains sealed until the architecture and model-selection choices are frozen.
+
