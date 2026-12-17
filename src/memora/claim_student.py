@@ -1353,7 +1353,7 @@ def add_source_cue_entities(
             entity_type = entity.get("entity_type")
             before = text[max(0, start - 32):start].casefold()
             after = text[end:min(len(text), end + 32)].casefold()
-            if re.search(r"\b(?:cats?|dogs?|pets?)\s+named\s*$", before):
+            if re.search(r"\b(?:cats?|dogs?|pets?)\s+named\b", before):
                 entity_type = "animal"
             elif folded == "chair" and re.match(r"\s+(?:has|said|told|believes)\b", after):
                 entity_type = "person"
@@ -1405,6 +1405,17 @@ def add_source_cue_entities(
         r"house|home|account|ticket|bag|laptop)\b",
         re.IGNORECASE,
     )
+    reported_document = re.compile(
+        r"\baccording\s+to\s+(?:the\s+)?(?P<source>[A-Za-z][\\w'’-]*"
+        r"(?:\\s+(?:minutes|records|report|memo|email|letter|document))?)",
+        re.IGNORECASE,
+    )
+    action_agent_object = re.compile(
+        r"\\bthe\\s+(?P<agent>[A-Za-z][\\w'’-]*)\\s+"
+        r"(?P<verb>approved|appointed|rejected|adopted|endorsed)\\s+"
+        r"the\\s+(?P<object>[A-Za-z][\\w'’-]*)\\b",
+        re.IGNORECASE,
+    )
     for sentence_start, sentence_end in _sentence_spans(text):
         sentence = text[sentence_start:sentence_end]
         if "?" in sentence:
@@ -1418,6 +1429,17 @@ def add_source_cue_entities(
         for match in possessive_object.finditer(sentence):
             surface = match.group("object")
             add_span(surface, sentence_start + match.start("object"), "object")
+        for match in reported_document.finditer(sentence):
+            surface = match.group("source")
+            head = surface.casefold().split()[-1]
+            entity_type = "document" if head in {
+                "minutes", "records", "report", "memo", "email", "letter", "document"
+            } else "person"
+            add_span(surface, sentence_start + match.start("source"), entity_type)
+        for match in action_agent_object.finditer(sentence):
+            add_span(match.group("agent"), sentence_start + match.start("agent"), "organization")
+            object_type = "person" if match.group("verb").casefold() == "appointed" else "project"
+            add_span(match.group("object"), sentence_start + match.start("object"), object_type)
     return result
 
 
