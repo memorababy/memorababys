@@ -363,6 +363,8 @@ def _cue_training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any
         if claim.object_entity_ref is None:
             if claim.object_value is not None and claim.predicate_id == "has_attribute":
                 fields = {field: None for field in _FIELD_NAMES}
+                fields["valid_from"] = dict(empty_temporal)
+                fields["valid_to"] = dict(empty_temporal)
                 fields["predicate_id"] = "has_attribute"
                 fields["object_kind"] = "literal"
                 rows.append((_CUE_TEMPLATE_PREFIX + "attribute", fields))
@@ -383,6 +385,8 @@ def _cue_training_rows(example: TeacherExample) -> list[tuple[str, dict[str, Any
                     if cue_id is None or not _cue_types_compatible(cue_id, subject, object_mention):
                         continue
                     fields = {field: None for field in _FIELD_NAMES}
+                    fields["valid_from"] = dict(empty_temporal)
+                    fields["valid_to"] = dict(empty_temporal)
                     fields["predicate_id"] = claim.predicate_id
                     fields["object_kind"] = "entity"
                     rows.append((_CUE_TEMPLATE_PREFIX + cue_id, fields))
@@ -671,6 +675,11 @@ def _cue_training_rows_for_example(example: TeacherExample) -> list[tuple[str, d
     mentions = _mentions_from_entities(example.target["entities"], len(text))
     sentence_spans = _sentence_spans(text)
     rows: list[tuple[str, dict[str, Any]]] = []
+    empty_temporal = {
+        "present": False,
+        "date_index": None,
+        "precision": None,
+    }
     for raw_claim in example.target["claims"]:
         claim = ClaimInput.model_validate(raw_claim)
         if claim.object_entity_ref is None:
@@ -1135,10 +1144,16 @@ def predict_relation_claims(
                     continue
 
                 temporal_fields = dict(fields)
+                source_temporal = _source_validity_fields(sentence)
                 for temporal_head in ("valid_from", "valid_to"):
                     if temporal_head in ambiguous:
+                        source_value = source_temporal.get(temporal_head)
+                        source_precision = source_temporal.get(f"{temporal_head}_precision")
+                        source_index = _date_index_for_value(sentence, source_value)
                         temporal_fields[temporal_head] = {
-                            "present": False, "date_index": None, "precision": None
+                            "present": source_value is not None and source_index is not None,
+                            "date_index": source_index,
+                            "precision": source_precision,
                         }
                 temporal = _resolve_temporal_fields(temporal_fields, sentence)
                 time_notes = None if "time_notes" in ambiguous else fields.get("time_notes")
