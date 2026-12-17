@@ -958,6 +958,43 @@ def test_relation_cue_entity_arguments_are_source_extractable_and_typed():
     assert any(item["entity_type"] == "object" and item["name"] == "passport" for item in augmented)
 
 
+def test_reported_document_and_approval_agent_source_entities_are_added():
+    from memora.claim_student import add_source_cue_entities
+
+    source = (
+        "According to the meeting minutes, the board approved the plan, "
+        "but the chair has not confirmed it."
+    )
+    augmented = add_source_cue_entities(source, [])
+    spans = {
+        source[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]]:
+        item["entity_type"]
+        for item in augmented
+    }
+    assert spans["meeting minutes"] == "document"
+    assert spans["board"] == "organization"
+    assert spans["plan"] == "project"
+    assert spans["chair"] == "person"
+
+
+def test_named_pets_use_animal_type_for_each_conjoined_mention():
+    from memora.claim_student import add_source_cue_entities
+
+    source = "Mara has two cats named Pixel and Comet."
+    entities = [
+        _entity(source, "pixel", "person", "Pixel"),
+        _entity(source, "comet", "place", "Comet"),
+    ]
+    augmented = add_source_cue_entities(source, entities)
+    types = {
+        source[item["mentions"][0]["start_char"]:item["mentions"][0]["end_char"]]:
+        item["entity_type"]
+        for item in augmented
+    }
+    assert types["Pixel"] == "animal"
+    assert types["Comet"] == "animal"
+
+
 def test_end_to_end_evaluator_runs_local_entity_and_relation_students():
     train_text = "Ada works for Acme Labs."
     train_entities = _entities(
