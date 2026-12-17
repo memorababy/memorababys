@@ -1178,14 +1178,18 @@ def predict_relation_claims(
 
 
 
-def _claim_signature(claim: Mapping[str, Any]) -> str:
+def _claim_signature(
+    claim: Mapping[str, Any],
+    *,
+    include_literal_value: bool = True,
+) -> str:
     evidence_rows = claim.get("evidence", [])
     evidence = evidence_rows[0] if isinstance(evidence_rows, list) and evidence_rows else {}
     value = {
         "subject_ref": claim.get("subject_ref"),
         "predicate_id": claim.get("predicate_id"),
         "object_entity_ref": claim.get("object_entity_ref"),
-        "object_value": claim.get("object_value"),
+        "object_value": claim.get("object_value") if include_literal_value else None,
         "polarity": claim.get("polarity", "affirmed"),
         "valid_from": claim.get("valid_from"),
         "valid_from_precision": claim.get("valid_from_precision"),
@@ -1205,15 +1209,31 @@ def evaluate_claim_student(
     *,
     expected_split: str,
 ) -> tuple[dict[str, Any], str]:
-    """Evaluate only on validation, using teacher entity spans to isolate relation agreement."""
+    """Evaluate entity relations and literal claims separately on validation only."""
     if expected_split != "validation":
         raise ValueError("claim_student_evaluation_validation_only_until_design_frozen")
     examples = load_teacher_supervision_jsonl(dataset_content, expected_split="validation")
-    true_positive = false_positive = false_negative = 0
-    literal_gold = predicted_total = 0
+    entity_tp = entity_fp = entity_fn = 0
+    literal_tp = literal_fp = literal_fn = 0
+    literal_core_tp = literal_core_fp = literal_core_fn = 0
+    literal_value_exact_matches = 0
+    predicted_total = gold_literal_total = 0
     predictions: list[str] = []
     source_quote_checks = 0
     abstention_totals: dict[str, int] = defaultdict(int)
+
+    def metrics(tp: int, fp: int, fn: int) -> dict[str, Any]:
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        return {
+            "true_positive": tp,
+            "false_positive": fp,
+            "false_negative": fn,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+        }
 
     for example in examples:
         teacher_entities = example.target["entities"]
@@ -1221,21 +1241,48 @@ def evaluate_claim_student(
         for key, count in abstentions.items():
             abstention_totals[key] += count
         predicted_total += len(predicted)
-        gold_entity_claims = [
+
+        gold_entity = [
             claim for claim in example.target["claims"]
             if claim.get("object_entity_ref") is not None
             and claim.get("predicate_id") in _PREDICATE_OBJECT_KINDS
             and _PREDICATE_OBJECT_KINDS[str(claim.get("predicate_id"))] == "entity"
         ]
-        literal_gold += sum(
-            1 for claim in example.target["claims"]
-            if claim.get("object_entity_ref") is None and claim.get("object_value") is not None
-        )
-        gold_signatures = {_claim_signature(claim) for claim in gold_entity_claims}
-        predicted_signatures = {_claim_signature(claim) for claim in predicted}
-        true_positive += len(gold_signatures & predicted_signatures)
-        false_positive += len(predicted_signatures - gold_signatures)
-        false_negative += len(gold_signatures - predicted_signatures)
+        gold_literal = [
+            claim for claim in example.target["claims"]
+            if claim.get("object_entity_ref") is None
+            and claim.get("object_value") is not None
+            and claim.get("predicate_id") == "has_attribute"
+        ]
+        predicted_entity = [claim for claim in predicted if claim.get("object_entity_ref") is not None]
+        predicted_literal = [claim for claim in predicted if claim.get("object_entity_ref") is None]
+
+        gold_entity_signatures = {_claim_signature(claim) for claim in gold_entity}
+        predicted_entity_signatures = {_claim_signature(claim) for claim in predicted_entity}
+        entity_tp += len(gold_entity_signatures & predicted_entity_signatures)
+        entity_fp += len(predicted_entity_signatures - gold_entity_signatures)
+        entity_fn += len(gold_entity_signatures - predicted_entity_signatures)
+
+        gold_literal_signatures = {_claim_signature(claim) for claim in gold_literal}
+        predicted_literal_signatures = {_claim_signature(claim) for claim in predicted_literal}
+        literal_tp += len(gold_literal_signatures & predicted_literal_signatures)
+        literal_fp += len(predicted_literal_signatures - gold_literal_signatures)
+        literal_fn += len(gold_literal_signatures - predicted_literal_signatures)
+        gold_literal_total += len(gold_literal)
+
+        gold_literal_core = {
+            _claim_signature(claim, include_literal_value=False): claim for claim in gold_literal
+        }
+        predicted_literal_core = {
+            _claim_signature(claim, include_literal_value=False): claim for claim in predicted_literal
+        }
+        literal_core_tp += len(gold_literal_core.keys() & predicted_literal_core.keys())
+        literal_core_fp += len(predicted_literal_core.keys() - gold_literal_core.keys())
+        literal_core_fn += len(gold_literal_core.keys() - predicted_literal_core.keys())
+        for core in gold_literal_core.keys() & predicted_literal_core.keys():
+            if gold_literal_core[core].get("object_value") == predicted_literal_core[core].get("object_value"):
+                literal_value_exact_matches += 1
+
         for claim in predicted:
             evidence = claim["evidence"][0]
             source_quote_checks += int(
@@ -1246,35 +1293,37 @@ def evaluate_claim_student(
             "extraction": {"entities": teacher_entities, "claims": predicted},
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False))
 
-    precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
-    recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
-    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     report = {
         "split": "validation",
         "examples": len(examples),
         "supervision_source": "teacher_generated",
         "entity_input": "teacher_entity_mentions_for_relation_isolation",
-        "gold_entity_object_claims": true_positive + false_negative,
-        "gold_literal_object_claims_abstained": literal_gold,
+        "gold_entity_object_claims": entity_tp + entity_fn,
+        "predicted_entity_object_claims": entity_tp + entity_fp,
+        "gold_literal_object_claims": gold_literal_total,
+        "predicted_literal_object_claims": sum(
+            1 for row in predictions
+            for claim in json.loads(row)["extraction"]["claims"]
+            if claim.get("object_entity_ref") is None
+        ),
         "predicted_claims": predicted_total,
-        "claim_structure": {
-            "true_positive": true_positive,
-            "false_positive": false_positive,
-            "false_negative": false_negative,
-            "precision": precision,
-            "recall": recall,
-            "f1": f1,
-        },
+        "claim_structure": metrics(entity_tp, entity_fp, entity_fn),
+        "literal_claim_structure": metrics(literal_tp, literal_fp, literal_fn),
+        "literal_claim_core": metrics(literal_core_tp, literal_core_fp, literal_core_fn),
+        "literal_object_value_exact_matches": literal_value_exact_matches,
         "source_quote_exact_match_checks": source_quote_checks,
         "abstentions": dict(sorted(abstention_totals.items())),
         "interpretation": (
             "Teacher agreement only, isolated with teacher-provided entity spans. "
-            "GPT-generated targets are unsigned proposals, not human-verified gold. "
-            "The exact-template student abstains on unseen or ambiguous patterns and "
-            "does not resolve coreference. Literal object values are not generated."
+            "Entity-object and literal claims are scored separately. Literal claim-core "
+            "agreement does not imply that a paraphrased object value is equivalent; "
+            "the separate exact-value count records source-value agreement. GPT-generated "
+            "targets are unsigned proposals, not human-verified gold. Pronoun coreference "
+            "is not resolved, and literal outputs are copied from source spans."
         ),
     }
     return report, "\n".join(predictions) + "\n"
+
 
 
 def train_claim_student(
