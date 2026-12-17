@@ -126,6 +126,244 @@ def _train_and_validation(
     return train_claim_student(train, validation), train, validation
 
 
+def test_complete_teacher_validation_fixture_generalizes_relations_and_literals():
+    train_rows = []
+
+    participation_text = "Sofia participated in the 2024 Open Data Summit."
+    participation_entities = _entities(
+        participation_text,
+        ("sofia", "person", "Sofia", 0),
+        ("summit", "event", "2024 Open Data Summit", 0),
+    )
+    participation_claim = _claim(
+        participation_text,
+        subject_ref="sofia",
+        predicate_id="participated_in",
+        object_entity_ref="summit",
+        valid_from="2024",
+    )
+    train_rows.append(_row(
+        "tr-participation", "g-participation", "train",
+        participation_text, participation_entities, [participation_claim],
+    ))
+
+    location_text = "The workshop was held in Bergen."
+    location_entities = _entities(
+        location_text,
+        ("workshop", "event", "workshop", 0),
+        ("bergen", "place", "Bergen", 0),
+    )
+    location_claim = _claim(
+        location_text,
+        subject_ref="workshop",
+        predicate_id="located_in",
+        object_entity_ref="bergen",
+    )
+    train_rows.append(_row(
+        "tr-location", "g-location", "train",
+        location_text, location_entities, [location_claim],
+    ))
+
+    literal_text = "Ada likes pears."
+    literal_entities = _entities(literal_text, ("ada", "person", "Ada", 0))
+    literal_claim = _claim(
+        literal_text,
+        subject_ref="ada",
+        predicate_id="has_attribute",
+        object_value="likes pears",
+    )
+    train_rows.append(_row(
+        "tr-literal", "g-literal", "train",
+        literal_text, literal_entities, [literal_claim],
+    ))
+
+    validation_rows = []
+
+    def add_validation(
+        example_id: str,
+        source: str,
+        entities: list[dict],
+        claims: list[dict] | None = None,
+    ) -> None:
+        validation_rows.append(_row(
+            example_id, "g-" + example_id, "validation", source, entities, claims or []
+        ))
+
+    source = "Maya told Zoe that she won the prize."
+    add_validation("seed-004", source, _entities(
+        source, ("maya", "person", "Maya", 0), ("zoe", "person", "Zoe", 0)
+    ))
+
+    source = "On Monday, Kai attended the product launch."
+    entities = _entities(
+        source, ("kai", "person", "Kai", 0), ("launch", "event", "product launch", 0)
+    )
+    claim = _claim(
+        source,
+        subject_ref="kai",
+        predicate_id="participated_in",
+        object_entity_ref="launch",
+        time_notes={"expression": "On Monday", "resolved": False},
+    )
+    add_validation("seed-009", source, entities, [claim])
+
+    source = "Did Hana work at Silverline?"
+    add_validation("seed-017", source, _entities(
+        source, ("hana", "person", "Hana", 0), ("silverline", "organization", "Silverline", 0)
+    ))
+
+    source = "When Ava called Beth, she said the contract was signed."
+    add_validation("seed-018", source, _entities(
+        source, ("ava", "person", "Ava", 0), ("beth", "person", "Beth", 0)
+    ))
+
+    source = "Is Farah still a member of the River Choir?"
+    add_validation("seed-029", source, _entities(
+        source, ("farah", "person", "Farah", 0), ("choir", "organization", "River Choir", 0)
+    ))
+
+    source = "When Nina met Zoe, she shared the notes."
+    add_validation("seed-031", source, _entities(
+        source, ("nina", "person", "Nina", 0), ("zoe", "person", "Zoe", 0)
+    ))
+
+    source = "Mara has two cats named Pixel and Comet."
+    entities = _entities(
+        source,
+        ("mara", "person", "Mara", 0),
+        ("pixel", "animal", "Pixel", 0),
+        ("comet", "animal", "Comet", 0),
+    )
+    claim = _claim(
+        source,
+        subject_ref="mara",
+        predicate_id="has_attribute",
+        object_value="has two cats named Pixel and Comet",
+    )
+    add_validation("seed-035", source, entities, [claim])
+
+    source = "Asha's passport expires in July 2028."
+    entities = _entities(
+        source,
+        ("asha", "person", "Asha", 0),
+        ("passport", "object", "passport", 0),
+    )
+    claim = _claim(
+        source,
+        subject_ref="passport",
+        predicate_id="has_attribute",
+        object_value="expires in July 2028",
+        time_notes={"month": "2028-07"},
+    )
+    add_validation("seed-037", source, entities, [claim])
+
+    source = "The archive is located beneath the old library."
+    entities = _entities(
+        source,
+        ("archive", "facility", "archive", 0),
+        ("library", "place", "old library", 0),
+    )
+    claim = _claim(
+        source,
+        subject_ref="archive",
+        predicate_id="located_in",
+        object_entity_ref="library",
+    )
+    add_validation("seed-038", source, entities, [claim])
+
+    source = (
+        "According to the meeting minutes, the board approved the plan, "
+        "but the chair has not confirmed it."
+    )
+    entities = _entities(
+        source,
+        ("minutes", "document", "meeting minutes", 0),
+        ("board", "organization", "board", 0),
+        ("plan", "project", "plan", 0),
+        ("chair", "person", "chair", 0),
+    )
+    board_quote = "the board approved the plan"
+    board_claim = _claim(
+        source,
+        subject_ref="board",
+        predicate_id="has_attribute",
+        object_value="approved the plan",
+        mode="reported",
+        attributions=[
+            {"entity_ref": None, "act": "said"},
+            {"entity_ref": "minutes", "act": "said"},
+        ],
+    )
+    board_start = source.index(board_quote)
+    board_claim["evidence"][0].update({
+        "start_char": board_start,
+        "end_char": board_start + len(board_quote),
+        "quote": board_quote,
+    })
+    chair_quote = "the chair has not confirmed it"
+    chair_claim = _claim(
+        source,
+        subject_ref="chair",
+        predicate_id="has_attribute",
+        object_value="confirmed the board's approval of the plan",
+        polarity="negated",
+    )
+    chair_start = source.index(chair_quote)
+    chair_claim["evidence"][0].update({
+        "start_char": chair_start,
+        "end_char": chair_start + len(chair_quote),
+        "quote": chair_quote,
+    })
+    add_validation("seed-039", source, entities, [board_claim, chair_claim])
+
+    train_content = _jsonl(*train_rows)
+    validation_content = _jsonl(*validation_rows)
+    result = train_claim_student(train_content, validation_content)
+
+    assert len(result.model.training_example_ids) == 3
+    assert set(result.model.training_example_ids) == {"tr-participation", "tr-location", "tr-literal"}
+    report = result.validation_report
+    assert report["examples"] == 10
+    assert report["claim_structure"]["true_positive"] == 2
+    assert report["claim_structure"]["false_positive"] == 0
+    assert report["claim_structure"]["false_negative"] == 0
+    assert report["claim_structure"]["f1"] == 1.0
+    assert report["literal_claim_core"]["true_positive"] == 4
+    assert report["literal_claim_core"]["false_positive"] == 0
+    assert report["literal_claim_core"]["false_negative"] == 0
+    assert report["literal_object_value_exact_matches"] == 3
+    assert report["source_quote_exact_match_checks"] == 6
+
+    predictions = {
+        row["example_id"]: row["extraction"]["claims"]
+        for row in (json.loads(line) for line in result.validation_predictions_jsonl.splitlines())
+    }
+    assert len(predictions["seed-009"]) == 1
+    assert predictions["seed-009"][0]["predicate_id"] == "participated_in"
+    assert predictions["seed-009"][0]["evidence"][0]["time_notes"] == {
+        "expression": "On Monday", "resolved": False
+    }
+    assert len(predictions["seed-038"]) == 1
+    assert predictions["seed-038"][0]["predicate_id"] == "located_in"
+    assert len(predictions["seed-035"]) == 1
+    assert predictions["seed-035"][0]["object_value"] == "has two cats named Pixel and Comet"
+    assert len(predictions["seed-037"]) == 1
+    assert predictions["seed-037"][0]["object_value"] == "expires in July 2028"
+    assert len(predictions["seed-039"]) == 2
+    board = next(item for item in predictions["seed-039"] if item["subject_ref"] == "board")
+    chair = next(item for item in predictions["seed-039"] if item["subject_ref"] == "chair")
+    assert board["object_value"] == "approved the plan"
+    assert board["evidence"][0]["mode"] == "reported"
+    assert board["evidence"][0]["attributions"] == [
+        {"entity_ref": None, "act": "said"},
+        {"entity_ref": "minutes", "act": "said"},
+    ]
+    assert chair["object_value"] == "confirmed it"
+    assert chair["polarity"] == "negated"
+    for example_id in ("seed-004", "seed-017", "seed-018", "seed-029", "seed-031"):
+        assert predictions[example_id] == []
+
+
 def test_relation_student_learns_entity_relation_and_exact_evidence():
     train_text = "Ada works for Acme Labs."
     train_entities = _entities(
