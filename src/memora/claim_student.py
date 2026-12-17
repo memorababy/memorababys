@@ -1416,6 +1416,12 @@ def add_source_cue_entities(
         r"the\s+(?P<object>[A-Za-z][\w'’-]*)\b",
         re.IGNORECASE,
     )
+    human_role = re.compile(
+        r"\bthe\s+(?P<role>chair|president|manager|director|teacher|treasurer|"
+        r"secretary|captain|founder|owner|supervisor)\s+"
+        r"(?=(?:has|have|had|is|was|were|said|says|told|believes)\b)",
+        re.IGNORECASE,
+    )
     for sentence_start, sentence_end in _sentence_spans(text):
         sentence = text[sentence_start:sentence_end]
         if "?" in sentence:
@@ -1440,6 +1446,8 @@ def add_source_cue_entities(
             add_span(match.group("agent"), sentence_start + match.start("agent"), "organization")
             object_type = "person" if match.group("verb").casefold() == "appointed" else "project"
             add_span(match.group("object"), sentence_start + match.start("object"), object_type)
+        for match in human_role.finditer(sentence):
+            add_span(match.group("role"), sentence_start + match.start("role"), "person")
     return result
 
 
